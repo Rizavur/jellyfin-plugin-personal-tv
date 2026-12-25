@@ -1,0 +1,212 @@
+<div id="personalTvPage" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button,emby-checkbox">
+  <div data-role="content">
+    <div class="content-primary">
+      <div data-part="list">
+        <div class="sectionTitleContainer flex align-items-center"><h2 class="sectionTitle">TV Logins</h2></div>
+        <p class="fieldDescription">The channels of a login show only to the people who may watch with it, in every app.</p>
+        <div class="paperList" data-part="logins"></div>
+        <button is="emby-button" type="button" class="raised button-submit block" data-do="add"><span>Add Login</span></button>
+        <div class="checkboxContainer checkboxContainer-withDescription">
+          <label class="emby-checkbox-label">
+            <input is="emby-checkbox" type="checkbox" data-part="allowsOwn">
+            <span>People may add a login for themselves</span>
+          </label>
+          <div class="fieldDescription checkboxFieldDescription">In apps that have a page for it. Only they see its channels.</div>
+        </div>
+      </div>
+
+      <form data-part="form" class="hide" autocomplete="off">
+        <h2 class="sectionTitle" data-part="title"></h2>
+        <div class="inputContainer"><input is="emby-input" type="text" data-field="Name" label="Name"></div>
+        <div class="inputContainer">
+          <input is="emby-input" type="text" data-field="Address" label="Address" placeholder="http://example.com:8080">
+        </div>
+        <div class="inputContainer">
+          <input is="emby-input" type="text" data-field="UserName" label="User name" autocomplete="off">
+          <div class="fieldDescription" data-part="secretUser"></div>
+        </div>
+        <div class="inputContainer">
+          <input is="emby-input" type="password" data-field="Password" label="Password" autocomplete="new-password">
+          <div class="fieldDescription" data-part="secretPassword"></div>
+        </div>
+        <h3 class="checkboxListLabel">Who may watch</h3>
+        <div class="checkboxList paperList" style="padding:.5em 1em" data-part="viewers"></div>
+        <div data-part="channels" class="hide">
+          <h3 class="checkboxListLabel">Groups of channels to show</h3>
+          <div class="inputContainer"><input is="emby-input" type="search" data-part="filter" label="Search groups"></div>
+          <div class="checkboxList paperList" style="padding:.5em 1em;max-height:28em;overflow:auto" data-part="groups"></div>
+          <div class="fieldDescription">After saving, Jellyfin reads the channels and the guide again. That can take minutes.</div>
+        </div>
+        <div style="margin-top:1.5em">
+          <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+          <button is="emby-button" type="button" class="raised button-cancel block" data-do="back"><span>Back</span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="text/javascript">
+    (function () {
+      const page = document.querySelector('#personalTvPage');
+      const plugin = '7c0b7f0e-4a55-4f0a-9d55-3f1b1f6d2a41';
+      const problems = {
+        NoAnswer: 'The provider does not answer. Check the address and the port, or try again later.',
+        NotAProvider: 'Something answers at this address, but it is not an Xtream provider.',
+        WrongLogin: 'The provider does not know this user name and password.',
+        Expired: 'The provider says that this login has ended or was blocked.',
+        NotAllowed: 'This login belongs to someone who is no administrator, so it cannot lead into the home network.',
+        InvalidAddress: 'This is not a valid address. Try something like http://example.com:8080.',
+        MissingLogin: 'Enter the user name and the password. A new address needs both again.'
+      };
+      let people = [];
+      let current = null; // The login that is open. Null for a new one.
+      let choice = null; // Its channels, as they were loaded.
+
+      const part = (name) => page.querySelector(`[data-part="${name}"]`);
+      const field = (name) => page.querySelector(`[data-field="${name}"]`);
+
+      function ask(type, path, body) {
+        const request = { type, url: ApiClient.getUrl('PersonalTv/' + path) };
+        if (body) Object.assign(request, { data: JSON.stringify(body), contentType: 'application/json' });
+        if (type !== 'DELETE') request.dataType = 'json';
+        return ApiClient.ajax(request);
+      }
+
+      /** Runs something that takes a while, and says what went wrong. */
+      async function run(work) {
+        Dashboard.showLoadingMsg();
+        try {
+          await work();
+        } catch (answer) {
+          const problem = answer && answer.json ? await answer.json().catch(() => null) : null;
+          Dashboard.alert(problems[problem && problem.Problem] || 'That did not work. The log of the server may say why.');
+        } finally {
+          Dashboard.hideLoadingMsg();
+        }
+      }
+
+      function button(text, act) {
+        const made = document.createElement('button', { is: 'emby-button' });
+        made.setAttribute('is', 'emby-button');
+        made.type = 'button';
+        made.className = 'raised';
+        made.textContent = text;
+        made.addEventListener('click', act);
+        return made;
+      }
+
+      /** Names come from people and providers, so they are only ever put in as text. */
+      function checkbox(text, value, isOn) {
+        const label = document.createElement('label');
+        label.className = 'emby-checkbox-label';
+        const box = document.createElement('input', { is: 'emby-checkbox' });
+        box.setAttribute('is', 'emby-checkbox');
+        Object.assign(box, { type: 'checkbox', value, checked: isOn });
+        const name = document.createElement('span');
+        name.textContent = text;
+        label.append(box, name);
+        return label;
+      }
+
+      const chosen = (name) => [...part(name).querySelectorAll('input:checked')].map((box) => box.value);
+
+      async function showList() {
+        const [answer, users, settings] = await Promise.all([
+          ask('GET', 'Logins'), ApiClient.getUsers(), ApiClient.getPluginConfiguration(plugin)
+        ]);
+        people = users;
+        current = null;
+        part('allowsOwn').checked = settings.AllowsOwnLogins;
+        part('logins').replaceChildren(...answer.Logins.map(row));
+        part('list').classList.remove('hide');
+        part('form').classList.add('hide');
+      }
+
+      function row(login) {
+        const line = document.createElement('div');
+        line.className = 'listItem listItem-border';
+        const body = document.createElement('div');
+        body.className = 'listItemBody two-line';
+        const name = document.createElement('div');
+        name.textContent = login.Name;
+        const about = document.createElement('div');
+        about.className = 'secondary';
+        const viewers = people.filter((person) => login.Viewers.includes(person.Id)).map((person) => person.Name);
+        about.textContent = (viewers.join(', ') || 'Nobody may watch')
+          + (login.Channels === null ? '' : ` · ${login.Channels} channels`);
+        body.append(name, about);
+        line.append(body, button('Edit', () => run(() => showForm(login))), button('Remove', () => remove(login)));
+        return line;
+      }
+
+      function remove(login) {
+        Dashboard.confirm('Its channels go away, also as favourites. What was recorded stays.', `Remove ${login.Name}?`, (isSure) => {
+          if (isSure) run(async () => { await ask('DELETE', `Logins/${login.Id}`); await showList(); });
+        });
+      }
+
+      async function showForm(login) {
+        choice = null;
+        let groups = [];
+        if (login) {
+          choice = await ask('GET', `Logins/${login.Id}/Choice`);
+          // Without the provider, everything else can still be changed.
+          groups = await ask('GET', `Logins/${login.Id}/Groups`).catch(() => []);
+        }
+        current = login;
+        part('title').textContent = login ? login.Name : 'New Login';
+        for (const name of ['Name', 'Address', 'UserName', 'Password']) field(name).value = (login && login[name]) || '';
+        part('secretUser').textContent = login && !login.UserName ? 'Someone entered this for themselves. Empty leaves it as it is.' : '';
+        part('secretPassword').textContent = login ? 'Empty leaves it as it is.' : '';
+        part('viewers').replaceChildren(...people.map((person) => checkbox(
+          person.Name, person.Id, login ? login.Viewers.includes(person.Id) : person.Id === ApiClient.getCurrentUserId())));
+        part('groups').replaceChildren(...groups.map((group) => {
+          const some = choice.Groups[group.Id] && choice.Groups[group.Id].length;
+          return checkbox(`${group.Name} (${some ? some + ' of ' : ''}${group.Channels})`, group.Id, group.Id in choice.Groups);
+        }));
+        part('filter').value = '';
+        part('channels').classList.toggle('hide', !groups.length);
+        part('list').classList.add('hide');
+        part('form').classList.remove('hide');
+      }
+
+      async function save() {
+        const draft = { Name: field('Name').value, Viewers: chosen('viewers') };
+        for (const name of ['Address', 'UserName', 'Password']) {
+          const value = field(name).value.trim();
+          if (value && !(current && current[name] === value)) draft[name] = value;
+        }
+        if (!current) {
+          // Nothing shows until groups are chosen, so that comes next.
+          await showForm(await ask('POST', 'Logins', draft));
+          return;
+        }
+        await ask('PUT', `Logins/${current.Id}`, draft);
+        if (!part('channels').classList.contains('hide')) {
+          // A group of which only some channels are chosen, which an app can do, keeps them.
+          const groups = Object.fromEntries(chosen('groups').map((id) => [id, choice.Groups[id] || []]));
+          const names = (which) => JSON.stringify(Object.keys(which).sort());
+          if (names(groups) !== names(choice.Groups)) {
+            await ask('PUT', `Logins/${current.Id}/Choice`, { Groups: groups, Changes: choice.Changes });
+          }
+        }
+        await showList();
+      }
+
+      page.querySelector('[data-do="add"]').addEventListener('click', () => run(() => showForm(null)));
+      page.querySelector('[data-do="back"]').addEventListener('click', () => run(showList));
+      part('form').addEventListener('submit', (event) => { event.preventDefault(); run(save); });
+      part('filter').addEventListener('input', () => {
+        const wanted = part('filter').value.toLowerCase();
+        for (const label of part('groups').children) label.classList.toggle('hide', !label.textContent.toLowerCase().includes(wanted));
+      });
+      part('allowsOwn').addEventListener('change', () => run(async () => {
+        const settings = await ApiClient.getPluginConfiguration(plugin);
+        settings.AllowsOwnLogins = part('allowsOwn').checked;
+        await ApiClient.updatePluginConfiguration(plugin, settings);
+      }));
+      page.addEventListener('pageshow', () => run(showList));
+    })();
+  </script>
+</div>
