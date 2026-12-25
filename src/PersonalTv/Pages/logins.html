@@ -4,7 +4,7 @@
     <div class="content-primary">
       <div data-part="list">
         <div class="sectionTitleContainer flex align-items-center"><h2 class="sectionTitle">TV Logins</h2></div>
-        <p class="fieldDescription">The channels of a login show only to the people who may watch with it, in every app.</p>
+        <p class="fieldDescription">Channels, films and shows of a login show only to the people who may watch with it, in every app.</p>
         <div class="paperList" data-part="logins"></div>
         <button is="emby-button" type="button" class="raised button-submit block" data-do="add"><span>Add Login</span></button>
         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -12,7 +12,7 @@
             <input is="emby-checkbox" type="checkbox" data-part="allowsOwn">
             <span>People may add a login for themselves</span>
           </label>
-          <div class="fieldDescription checkboxFieldDescription">In apps that have a page for it. Only they see its channels.</div>
+          <div class="fieldDescription checkboxFieldDescription">In apps that have a page for it. Only they see what is in it.</div>
         </div>
       </div>
 
@@ -32,11 +32,20 @@
         </div>
         <h3 class="checkboxListLabel">Who may watch</h3>
         <div class="checkboxList paperList" style="padding:.5em 1em" data-part="viewers"></div>
-        <div data-part="channels" class="hide">
-          <h3 class="checkboxListLabel">Groups of channels to show</h3>
-          <div class="inputContainer"><input is="emby-input" type="search" data-part="filter" label="Search groups"></div>
-          <div class="checkboxList paperList" style="padding:.5em 1em;max-height:28em;overflow:auto" data-part="groups"></div>
-          <div class="fieldDescription">After saving, Jellyfin reads the channels and the guide again. That can take minutes.</div>
+        <div data-part="contents" class="hide">
+          <div data-part="kinds"></div>
+          <div class="checkboxContainer checkboxContainer-withDescription">
+            <label class="emby-checkbox-label">
+              <input is="emby-checkbox" type="checkbox" data-part="catchUp"><span>Catch-up TV</span>
+            </label>
+            <div class="fieldDescription checkboxFieldDescription">
+              A folder with programmes that were already on, for channels whose provider keeps them.
+            </div>
+          </div>
+          <div class="fieldDescription">
+            Films and shows become libraries that only the people above see. After saving, Jellyfin reads everything again.
+            That can take minutes, and for thousands of titles hours. Choose few groups at first.
+          </div>
         </div>
         <div style="margin-top:1.5em">
           <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
@@ -61,7 +70,8 @@
       };
       let people = [];
       let current = null; // The login that is open. Null for a new one.
-      let choice = null; // Its channels, as they were loaded.
+      let choice = null; // What it shows, as it was loaded.
+      let kinds = []; // Channels, films and shows, each with its groups. Only those that the provider has.
 
       const part = (name) => page.querySelector(`[data-part="${name}"]`);
       const field = (name) => page.querySelector(`[data-field="${name}"]`);
@@ -141,18 +151,26 @@
       }
 
       function remove(login) {
-        Dashboard.confirm('Its channels go away, also as favourites. What was recorded stays.', `Remove ${login.Name}?`, (isSure) => {
+        Dashboard.confirm('Its channels, films and shows go away, also as favourites. What was recorded stays.', `Remove ${login.Name}?`, (isSure) => {
           if (isSure) run(async () => { await ask('DELETE', `Logins/${login.Id}`); await showList(); });
         });
       }
 
       async function showForm(login) {
         choice = null;
-        let groups = [];
+        kinds = [];
         if (login) {
-          choice = await ask('GET', `Logins/${login.Id}/Choice`);
+          const groupsOf = (path) => ask('GET', `Logins/${login.Id}/${path}`).catch(() => []);
           // Without the provider, everything else can still be changed.
-          groups = await ask('GET', `Logins/${login.Id}/Groups`).catch(() => []);
+          const [chosenNow, channels, films, shows] = await Promise.all([
+            ask('GET', `Logins/${login.Id}/Choice`), groupsOf('Groups'), groupsOf('Titles/Film/Groups'), groupsOf('Titles/Show/Groups')
+          ]);
+          choice = chosenNow;
+          kinds = [
+            { title: 'Groups of channels', groups: channels, count: 'Channels', chosen: choice.Groups },
+            { title: 'Groups of films', groups: films, count: 'Titles', chosen: choice.Films.IsOn ? choice.Films.Groups : {} },
+            { title: 'Groups of shows', groups: shows, count: 'Titles', chosen: choice.Shows.IsOn ? choice.Shows.Groups : {} }
+          ];
         }
         current = login;
         part('title').textContent = login ? login.Name : 'New Login';
@@ -161,14 +179,44 @@
         part('secretPassword').textContent = login ? 'Empty leaves it as it is.' : '';
         part('viewers').replaceChildren(...people.map((person) => checkbox(
           person.Name, person.Id, login ? login.Viewers.includes(person.Id) : person.Id === ApiClient.getCurrentUserId())));
-        part('groups').replaceChildren(...groups.map((group) => {
-          const some = choice.Groups[group.Id] && choice.Groups[group.Id].length;
-          return checkbox(`${group.Name} (${some ? some + ' of ' : ''}${group.Channels})`, group.Id, group.Id in choice.Groups);
-        }));
-        part('filter').value = '';
-        part('channels').classList.toggle('hide', !groups.length);
+        part('kinds').replaceChildren(...kinds.filter((kind) => kind.groups.length).map(groupList));
+        part('catchUp').checked = Boolean(choice && choice.CatchUp);
+        part('contents').classList.toggle('hide', !kinds.some((kind) => kind.groups.length));
         part('list').classList.add('hide');
         part('form').classList.remove('hide');
+      }
+
+      /** The groups of one kind, with a field to search them. A provider can have hundreds. */
+      function groupList(kind) {
+        const section = document.createElement('div');
+        const title = document.createElement('h3');
+        title.className = 'checkboxListLabel';
+        title.textContent = kind.title;
+        const search = document.createElement('input', { is: 'emby-input' });
+        search.setAttribute('is', 'emby-input');
+        Object.assign(search, { type: 'search', placeholder: 'Search' });
+        search.setAttribute('aria-label', `Search ${kind.title.toLowerCase()}`);
+        const list = document.createElement('div');
+        list.className = 'checkboxList paperList';
+        list.style.cssText = 'padding:.5em 1em;max-height:24em;overflow:auto;margin:.5em 0 2em';
+        list.append(...kind.groups.map((group) => {
+          const some = kind.chosen[group.Id] && kind.chosen[group.Id].length;
+          return checkbox(`${group.Name} (${some ? some + ' of ' : ''}${group[kind.count]})`, group.Id, group.Id in kind.chosen);
+        }));
+        search.addEventListener('input', () => {
+          const wanted = search.value.toLowerCase();
+          for (const label of list.children) label.classList.toggle('hide', !label.textContent.toLowerCase().includes(wanted));
+        });
+        kind.list = list;
+        section.append(title, search, list);
+        return section;
+      }
+
+      /** What is chosen now. A group of which only some things are chosen, which an app can do, keeps them. */
+      function groupsNow(kind) {
+        if (!kind.list) return kind.chosen;
+        const ids = [...kind.list.querySelectorAll('input:checked')].map((box) => box.value);
+        return Object.fromEntries(ids.map((id) => [id, kind.chosen[id] || []]));
       }
 
       async function save() {
@@ -183,13 +231,17 @@
           return;
         }
         await ask('PUT', `Logins/${current.Id}`, draft);
-        if (!part('channels').classList.contains('hide')) {
-          // A group of which only some channels are chosen, which an app can do, keeps them.
-          const groups = Object.fromEntries(chosen('groups').map((id) => [id, choice.Groups[id] || []]));
-          const names = (which) => JSON.stringify(Object.keys(which).sort());
-          if (names(groups) !== names(choice.Groups)) {
-            await ask('PUT', `Logins/${current.Id}/Choice`, { Groups: groups, Changes: choice.Changes });
-          }
+        if (!part('contents').classList.contains('hide')) {
+          const [channels, films, shows] = kinds.map(groupsNow);
+          const titles = (kind, last, groups) => (kind.list ? { IsOn: Object.keys(groups).length > 0, Groups: groups } : last);
+          // The server sees by itself what is different.
+          await ask('PUT', `Logins/${current.Id}/Choice`, {
+            Groups: channels,
+            Changes: choice.Changes,
+            Films: titles(kinds[1], choice.Films, films),
+            Shows: titles(kinds[2], choice.Shows, shows),
+            CatchUp: part('catchUp').checked
+          });
         }
         await showList();
       }
@@ -197,10 +249,6 @@
       page.querySelector('[data-do="add"]').addEventListener('click', () => run(() => showForm(null)));
       page.querySelector('[data-do="back"]').addEventListener('click', () => run(showList));
       part('form').addEventListener('submit', (event) => { event.preventDefault(); run(save); });
-      part('filter').addEventListener('input', () => {
-        const wanted = part('filter').value.toLowerCase();
-        for (const label of part('groups').children) label.classList.toggle('hide', !label.textContent.toLowerCase().includes(wanted));
-      });
       part('allowsOwn').addEventListener('change', () => run(async () => {
         const settings = await ApiClient.getPluginConfiguration(plugin);
         settings.AllowsOwnLogins = part('allowsOwn').checked;

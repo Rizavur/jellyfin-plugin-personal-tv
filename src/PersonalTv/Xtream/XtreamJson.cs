@@ -71,8 +71,75 @@ internal static class XtreamJson
                let end = Moment(entry, "stop_timestamp")
                let title = Encoded(entry, "title")
                where start is not null && end is not null && end > start && title is not null
-               select new XtreamProgramme(start.Value, end.Value, title) { Text = Encoded(entry, "description") };
+               select new XtreamProgramme(start.Value, end.Value, title)
+               {
+                   Text = Encoded(entry, "description"),
+                   WallClock = Text(entry, "start"),
+               };
     }
+
+    public static IEnumerable<XtreamTitle> Titles(JsonElement answer) =>
+        from entry in Entries(answer)
+        let id = Number(entry, "stream_id") ?? Number(entry, "series_id")
+        let name = Text(entry, "name") ?? Text(entry, "title")
+        where id is > 0 and <= int.MaxValue && name is not null
+        select new XtreamTitle((int)id, name, [.. GroupsOf(entry).Distinct()])
+        {
+            Extension = Extension(entry),
+            Year = Year(Text(entry, "year")) ?? Year(Text(entry, "releaseDate")) ?? Year(Text(entry, "release_date")),
+            Tmdb = (Number(entry, "tmdb") ?? Number(entry, "tmdb_id")) is > 0 and <= int.MaxValue and var tmdb ? (int)tmdb : null,
+            Picture = Text(entry, "stream_icon") ?? Text(entry, "cover"),
+            Text = Text(entry, "plot"),
+            Changed = Number(entry, "last_modified"),
+        };
+
+    /// <summary>They come by season, as an object or as a list, and the season is not always in the episode.</summary>
+    public static IEnumerable<XtreamEpisode> Episodes(JsonElement answer)
+    {
+        if (answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("episodes", out var seasons))
+        {
+            return [];
+        }
+
+        IEnumerable<(string? Name, JsonElement Episodes)> parts = seasons.ValueKind switch
+        {
+            JsonValueKind.Object => seasons.EnumerateObject().Select(pair => ((string?)pair.Name, pair.Value)),
+            JsonValueKind.Array => seasons.EnumerateArray().Select(list => ((string?)null, list)),
+            _ => [],
+        };
+        return from part in parts
+               from entry in Entries(part.Episodes)
+               let id = Number(entry, "id")
+               let season = Number(entry, "season") ?? (int.TryParse(part.Name, out var named) ? named : null)
+               let number = Number(entry, "episode_num")
+               let extension = Extension(entry)
+               where id is > 0 and <= int.MaxValue && season is >= 0 and < 10000 && number is >= 0 and < 100000 && extension is not null
+               select new XtreamEpisode((int)id, (int)season, (int)number, extension);
+    }
+
+    private static IEnumerable<string> GroupsOf(JsonElement entry)
+    {
+        if (Text(entry, "category_id") is { } main)
+        {
+            yield return main;
+        }
+
+        if (entry.TryGetProperty("category_ids", out var more) && more.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var other in more.EnumerateArray().Where(other => other.ValueKind is JsonValueKind.Number or JsonValueKind.String))
+            {
+                yield return other.ToString();
+            }
+        }
+    }
+
+    /// <summary>It becomes part of an address and of a file name, so nothing but letters and digits gets through.</summary>
+    private static string? Extension(JsonElement entry) =>
+        Text(entry, "container_extension") is { Length: <= 5 } text && text.All(char.IsAsciiLetterOrDigit) ? text.ToLowerInvariant() : null;
+
+    private static int? Year(string? text) =>
+        text is { Length: >= 4 } && int.TryParse(text.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year)
+        && year is > 1870 and < 2200 ? year : null;
 
     private static IEnumerable<JsonElement> Entries(JsonElement list) => list.ValueKind switch
     {

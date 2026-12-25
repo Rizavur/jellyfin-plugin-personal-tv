@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parent
 PLUGIN = {
     "guid": "7c0b7f0e-4a55-4f0a-9d55-3f1b1f6d2a41",
     "name": "Personal TV",
-    "overview": "Live TV from Xtream providers, with a login for each person",
-    "description": "Each login belongs to the people who may watch with it. Everyone else does not see its channels.",
+    "overview": "Live TV, films and shows from Xtream providers, with a login for each person",
+    "description": "Each login belongs to the people who may watch with it. Everyone else sees nothing of it.",
     "owner": "Rizavur",
     "category": "LiveTV",
 }
@@ -39,7 +39,7 @@ def main(build: Path, address: str) -> None:
     earlier = json.loads(manifest.read_text())[0]["versions"] if manifest.exists() else []
     this = {
         "version": version,
-        "changelog": "",
+        "changelog": project.findtext(".//PackageReleaseNotes") or "",
         "targetAbi": JELLYFIN,
         "sourceUrl": f"{address.rstrip('/')}/{archive.name}",
         # Jellyfin asks for this one, which is why it is not a better one.

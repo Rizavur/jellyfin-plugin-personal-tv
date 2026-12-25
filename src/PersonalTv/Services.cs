@@ -3,14 +3,20 @@ using System.IO;
 using Jellyfin.Data.Events.Users;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using PersonalTv.Access;
+using PersonalTv.CatchUp;
+using PersonalTv.Files;
 using PersonalTv.Guide;
+using PersonalTv.Library;
 using PersonalTv.Logins;
 using PersonalTv.Tuner;
 using PersonalTv.Xtream;
@@ -34,6 +40,21 @@ public sealed class Services : IPluginServiceRegistrator
             services.GetRequiredService<XtreamClient>(),
             TimeProvider.System,
             services.GetRequiredService<ILogger<GuideStore>>()));
+        serviceCollection.AddSingleton(services => new TitleStore(
+            services.GetRequiredService<XtreamClient>(),
+            Path.Combine(services.GetRequiredService<IApplicationPaths>().CachePath, Plugin.Folder, "titles"),
+            TimeProvider.System,
+            services.GetRequiredService<ILogger<TitleStore>>()));
+        serviceCollection.AddSingleton(services =>
+            new ShelfPlaces(Path.Combine(services.GetRequiredService<IApplicationPaths>().DataPath, Plugin.Folder, "library")));
+        serviceCollection.AddSingleton(services =>
+            new FileLinks(Path.Combine(services.GetRequiredService<IApplicationPaths>().DataPath, Plugin.Folder)));
+        serviceCollection.AddSingleton<Lines>();
+        serviceCollection.AddSingleton<FileRelay>();
+        serviceCollection.AddSingleton<ShelfKeeper>();
+        serviceCollection.TryAddSingleton(TimeProvider.System);
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.Add(new SourceFilter()));
+        serviceCollection.AddSingleton<IChannel, CatchUpChannel>();
         serviceCollection.AddSingleton<TunerSettings>();
         serviceCollection.AddSingleton(services => new GuideTagger(
             services.GetRequiredService<ILibraryManager>(),

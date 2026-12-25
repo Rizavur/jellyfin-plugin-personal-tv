@@ -6,11 +6,16 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.LiveTv;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using PersonalTv.Access;
+using PersonalTv.CatchUp;
+using PersonalTv.Files;
 using PersonalTv.Guide;
+using PersonalTv.Library;
 using PersonalTv.Logins;
 using PersonalTv.Tuner;
 using PersonalTv.Xtream;
@@ -20,6 +25,7 @@ namespace PersonalTv.Tests;
 /// <summary>A server with some accounts, and everything of the plugin in it.</summary>
 internal sealed class House : IDisposable
 {
+    private readonly List<IScheduledTaskWorker> _updates = [UpdateTask("RefreshGuide"), UpdateTask("RefreshInternetChannels")];
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "personal-tv-" + Guid.NewGuid().ToString("N"));
 
     public House(params string[] names)
@@ -42,27 +48,52 @@ internal sealed class House : IDisposable
         var (configuration, about) = Pretend<IConfigurationManager>.New();
         about.On("GetConfiguration", _ => Television).On("SaveConfiguration", _ => null);
         var (tasks, tasksSettings) = Pretend<ITaskManager>.New();
-        tasksSettings.On("get_ScheduledTasks", _ => new List<IScheduledTaskWorker> { UpdateTask() })
-            .On("QueueScheduledTask", _ =>
+        tasksSettings.On("get_ScheduledTasks", _ => _updates)
+            .On("QueueScheduledTask", task =>
             {
-                GuideUpdates++;
+                var key = ((IScheduledTask)task[0]!).Key;
+                GuideUpdates += key == "RefreshGuide" ? 1 : 0;
+                CatchUpUpdates += key == "RefreshInternetChannels" ? 1 : 0;
+                return null;
+            })
+            .On("CancelIfRunningAndQueue", _ =>
+            {
+                ShelfUpdates++;
                 return null;
             });
         var (server, serverSettings) = Pretend<IServerApplicationHost>.New();
         serverSettings.On("GetApiUrlForLocalAccess", _ => "http://127.0.0.1:8096");
 
         var (library, librarySettings) = Pretend<ILibraryManager>.New();
-        librarySettings.On("GetItemList", _ => Library);
+        librarySettings.On("GetItemList", query => ((InternalItemsQuery)query[0]!).IncludeInheritedTags is { Length: > 0 } tags
+            ? Library.Where(item => item.Tags.Intersect(tags).Any()).ToList() : Library);
 
         Logins = new LoginStore(_folder);
         Client = new XtreamClient();
         Channels = new ChannelStore(Client, Path.Combine(_folder, "cache"), NullLogger<ChannelStore>.Instance);
         Guides = new GuideStore(Client, TimeProvider.System, NullLogger<GuideStore>.Instance);
         Access = new AccessKeeper(Logins, Users, library, NullLogger<AccessKeeper>.Instance);
-        Tuner = new ProviderTuner(Logins, Channels, Client, server, NullLogger<ProviderTuner>.Instance);
+        Titles = new TitleStore(Client, Path.Combine(_folder, "titles"), TimeProvider.System, NullLogger<TitleStore>.Instance);
+        Places = new ShelfPlaces(Path.Combine(_folder, "library"));
+        Links = new FileLinks(_folder);
+        Relay = new FileRelay(Client, Lines, NullLogger<FileRelay>.Instance);
+        CatchUp = new CatchUpChannel(Logins, Channels, Client, Links, server, Clock);
+        var shelves = new ShelfKeeper(
+            Logins,
+            Titles,
+            Places,
+            Links,
+            library,
+            Pretend<IProviderManager>.New().It,
+            Users,
+            server,
+            Pretend<IFileSystem>.New().It,
+            tasks,
+            NullLogger<ShelfKeeper>.Instance);
+        Tuner = new ProviderTuner(Logins, Channels, Client, Lines, server, NullLogger<ProviderTuner>.Instance);
         Tagger = new GuideTagger(library, TimeProvider.System, NullLogger<GuideTagger>.Instance);
         Guide = new ProviderGuide(Logins, Channels, Guides, Tagger);
-        Keeper = new LoginKeeper(Logins, Access, Client, Channels, Guides, new TunerSettings(configuration, tasks));
+        Keeper = new LoginKeeper(Logins, Access, Client, Channels, Guides, Titles, shelves, new TunerSettings(configuration, tasks));
     }
 
     public ConcurrentDictionary<Guid, User> Accounts { get; } = new();
@@ -94,10 +125,28 @@ internal sealed class House : IDisposable
 
     public LoginKeeper Keeper { get; }
 
+    public TitleStore Titles { get; }
+
+    public ShelfPlaces Places { get; }
+
+    public FileLinks Links { get; }
+
+    public Lines Lines { get; } = new();
+
+    public FileRelay Relay { get; }
+
+    public CatchUpChannel CatchUp { get; }
+
+    public StoppedClock Clock { get; } = new(DateTimeOffset.FromUnixTimeSeconds(1798210000));
+
     /// <summary>How often an account was written.</summary>
     public int Changes { get; private set; }
 
     public int GuideUpdates { get; private set; }
+
+    public int CatchUpUpdates { get; private set; }
+
+    public int ShelfUpdates { get; private set; }
 
     public string Folder => _folder;
 
@@ -121,6 +170,7 @@ internal sealed class House : IDisposable
         Keeper.Dispose();
         Access.Dispose();
         Channels.Dispose();
+        Titles.Dispose();
         Client.Dispose();
         if (Directory.Exists(_folder))
         {
@@ -128,10 +178,10 @@ internal sealed class House : IDisposable
         }
     }
 
-    private static IScheduledTaskWorker UpdateTask()
+    private static IScheduledTaskWorker UpdateTask(string key)
     {
         var (task, taskSettings) = Pretend<IScheduledTask>.New();
-        taskSettings.On("get_Key", _ => "RefreshGuide");
+        taskSettings.On("get_Key", _ => key);
         var (worker, workerSettings) = Pretend<IScheduledTaskWorker>.New();
         workerSettings.On("get_ScheduledTask", _ => task).On("get_State", _ => TaskState.Idle);
         return worker;

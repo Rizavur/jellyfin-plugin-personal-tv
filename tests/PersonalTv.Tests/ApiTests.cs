@@ -16,6 +16,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PersonalTv.Api;
+using PersonalTv.Xtream;
 using Xunit;
 
 namespace PersonalTv.Tests;
@@ -62,7 +63,7 @@ public sealed class ApiTests
 
         Assert.Equal(HttpStatusCode.NotFound, (await place.Ask("Ben", HttpMethod.Put, way, new LoginDraft { Name = "Mine" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await place.Ask("Ben", HttpMethod.Delete, way)).StatusCode);
-        foreach (var part in new[] { "Account", "Groups", "Groups/Channels?group=1", "Channels", "Choice" })
+        foreach (var part in new[] { "Account", "Groups", "Groups/Channels?group=1", "Channels", "Choice", "Titles/Film/Groups", "Titles/Show?group=8" })
         {
             Assert.Equal(HttpStatusCode.NotFound, (await place.Ask("Ben", HttpMethod.Get, $"{way}/{part}")).StatusCode);
         }
@@ -156,6 +157,71 @@ public sealed class ApiTests
     }
 
     [Fact]
+    public async Task FilmsAndShowsAreChosenByGroup()
+    {
+        await using var provider = await PretendProvider.Start();
+        await using var place = await Place.Start("Admin");
+        var login = await place.Add("Admin", provider);
+        var updates = place.House.ShelfUpdates;
+
+        Assert.Equal(
+            [new TitleGroupMessage("5", "New", 2), new TitleGroupMessage("6", "Old", 2)],
+            await place.Read<List<TitleGroupMessage>>("Admin", $"Logins/{login.Id}/Titles/Film/Groups"));
+        Assert.Equal(
+            ["The Lake (2020)", "Nobody Home"],
+            (await place.Read<List<TitleMessage>>("Admin", $"Logins/{login.Id}/Titles/Show?group=8")).Select(show => show.Name));
+
+        await place.Ask("Admin", HttpMethod.Put, $"Logins/{login.Id}/Choice", new
+        {
+            Groups = new Dictionary<string, int[]> { ["1"] = [] },
+            Changes = new Dictionary<string, object>(),
+            Films = new { IsOn = true, Groups = new Dictionary<string, int[]> { ["6"] = [503] } },
+            CatchUp = true,
+        });
+
+        var saved = place.House.Logins.All[0];
+        Assert.True(saved.Films.Has(new XtreamTitle(503, "A Quiet House", ["6"])));
+        Assert.False(saved.Films.Has(new XtreamTitle(502, "Dune", ["5", "6"])));
+        Assert.False(saved.Shows.IsOn);
+        Assert.True(saved.ShowsCatchUp);
+        Assert.Equal(updates + 1, place.House.ShelfUpdates);
+    }
+
+    /// <summary>Apps from before there were films say nothing about them. That must not turn them off.</summary>
+    [Fact]
+    public async Task WhatAnAppDoesNotKnowStaysAsItIs()
+    {
+        await using var provider = await PretendProvider.Start();
+        await using var place = await Place.Start("Admin");
+        var login = await place.Add("Admin", provider);
+        var way = $"Logins/{login.Id}/Choice";
+        await place.Ask("Admin", HttpMethod.Put, way, new { Films = new { IsOn = true, Groups = new Dictionary<string, int[]> { ["5"] = [] } }, CatchUp = true });
+        var (shelves, guides) = (place.House.ShelfUpdates, place.House.GuideUpdates);
+
+        await place.Ask("Admin", HttpMethod.Put, way, new { Groups = new Dictionary<string, int[]> { ["2"] = [] }, Changes = new Dictionary<string, object>() });
+
+        var choice = await place.Read<ChoiceMessage>("Admin", way);
+        Assert.True(choice.Films!.IsOn);
+        Assert.True(choice.CatchUp);
+        Assert.Equal(["2"], choice.Groups.Keys);
+        Assert.Equal((shelves, guides + 1), (place.House.ShelfUpdates, place.House.GuideUpdates));
+    }
+
+    /// <summary>The links in the library have no account in them, so the seal has to be right.</summary>
+    [Fact]
+    public async Task AFilmPlaysOnlyWithTheRightLink()
+    {
+        await using var provider = await PretendProvider.Start();
+        await using var place = await Place.Start("Admin");
+        var login = await place.Add("Admin", provider);
+        var link = new Uri(place.House.Links.To("http://x", login.Id, "movie", "501.mkv")).PathAndQuery["/PersonalTv/".Length..];
+
+        Assert.Equal(provider.Film.Length, (await (await place.Ask(null, HttpMethod.Get, link)).Content.ReadAsByteArrayAsync()).Length);
+        Assert.Equal(HttpStatusCode.NotFound, (await place.Ask(null, HttpMethod.Get, link.Replace("501", "502", StringComparison.Ordinal))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await place.Ask(null, HttpMethod.Get, link.Split('?')[0])).StatusCode);
+    }
+
+    [Fact]
     public async Task RemovesALogin()
     {
         await using var provider = await PretendProvider.Start();
@@ -211,7 +277,7 @@ public sealed class ApiTests
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Services.AddSingleton(house.Logins).AddSingleton(house.Keeper).AddSingleton(house.Channels)
-                .AddSingleton(house.Client).AddSingleton(house.Users).AddSingleton(plugins).AddSingleton(house);
+                .AddSingleton(house.Client).AddSingleton(house.Titles).AddSingleton(house.Links).AddSingleton(house.Relay).AddSingleton(house.Users).AddSingleton(plugins).AddSingleton(house);
             builder.Services.AddControllers().AddApplicationPart(typeof(LoginsController).Assembly)
                 .AddJsonOptions(options => options.JsonSerializerOptions.PropertyNamingPolicy = null);
             builder.Services.AddAuthentication("Pretend").AddScheme<AuthenticationSchemeOptions, Door>("Pretend", null);

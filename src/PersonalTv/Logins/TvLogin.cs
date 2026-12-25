@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
+using PersonalTv.Xtream;
 
 namespace PersonalTv.Logins;
 
@@ -24,6 +25,20 @@ public sealed record TvLogin(Guid Id, string Name, Uri Address, string UserName,
 
     /// <summary>Gets which of the provider's channels are shown.</summary>
     public ChannelChoice Choice { get; init; } = new();
+
+    /// <summary>Gets which of the provider's films are shown.</summary>
+    public TitleChoice Films { get; init; } = new();
+
+    /// <summary>Gets which of the provider's shows are shown.</summary>
+    public TitleChoice Shows { get; init; } = new();
+
+    /// <summary>Gets a value indicating whether programmes that were already on are shown, for channels that keep them.</summary>
+    public bool ShowsCatchUp { get; init; }
+
+    /// <summary>The choice for films or for shows.</summary>
+    /// <param name="kind">Which of the two.</param>
+    /// <returns>The choice.</returns>
+    public TitleChoice ChoiceOf(TitleKind kind) => kind == TitleKind.Film ? Films : Shows;
 
     /// <summary>For logs: says which one it is, and nothing that would let anyone in.</summary>
     /// <returns>The name and the id.</returns>
@@ -48,6 +63,28 @@ public sealed record ChannelChoice
     /// <returns>True if it is.</returns>
     public bool Shows(string group, int stream) =>
         Groups.TryGetValue(group, out var streams) && (streams.Count == 0 || streams.Contains(stream));
+}
+
+/// <summary>Which films or shows are in the library.</summary>
+public sealed record TitleChoice
+{
+    /// <summary>Gets a value indicating whether there is a library at all.</summary>
+    public bool IsOn { get; init; }
+
+    /// <summary>
+    /// Gets the chosen groups by the provider's id. A group without titles in the list is shown as a whole, and also
+    /// gets what the provider adds later. Begins with none, because many providers have tens of thousands.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<int>> Groups { get; init; } = new Dictionary<string, IReadOnlyList<int>>();
+
+    /// <summary>Says whether a film or show is chosen.</summary>
+    /// <param name="title">The film or show.</param>
+    /// <returns>True if it is.</returns>
+    public bool Has(XtreamTitle title)
+    {
+        ArgumentNullException.ThrowIfNull(title);
+        return title.Groups.Any(group => Groups.TryGetValue(group, out var titles) && (titles.Count == 0 || titles.Contains(title.Id)));
+    }
 }
 
 /// <summary>What is different here from what the provider says. Null leaves it as it is.</summary>

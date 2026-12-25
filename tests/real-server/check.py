@@ -22,8 +22,9 @@ SERVER = "http://127.0.0.1:8096"
 PORTS = {"A": 9101, "B": 9102}
 LOGINS = "/PersonalTv/Logins"
 VIDEO = ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine", "-t", "60"]
+FILM = 600  # Seconds
 PLAYER = {
-    "DirectPlayProfiles": [{"Type": "Video", "Container": "ts,mpegts"}],
+    "DirectPlayProfiles": [{"Type": "Video", "Container": "ts,mpegts,mp4"}],
     "TranscodingProfiles": [{"Type": "Video", "Container": "ts", "VideoCodec": "h264", "AudioCodec": "aac", "Protocol": "hls"}],
 }
 # Nothing here may go through a proxy.
@@ -103,12 +104,17 @@ class House:
              "-f", "mpegts", self.folder / "video.ts"],
             check=True,
         )  # fmt: skip
+        # Jellyfin does not remember the place in what is shorter than five minutes.
+        film = ["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10", "-f", "lavfi", "-i", "sine", "-t", str(FILM)]
+        film += ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", self.folder / "film.mp4"]
+        subprocess.run(["ffmpeg", "-v", "error", *film], check=True)
         place = self.folder / "data/plugins/Personal TV_0.0.0.0"
         place.mkdir(parents=True)
         shutil.copy(plugin / "PersonalTv.dll", place)
 
     def start_provider(self, name: str):
-        self.start(name, [sys.executable, HERE / "provider.py", str(PORTS[name]), name, self.folder / "video.ts"])
+        self.start(name, [sys.executable, HERE / "provider.py", str(PORTS[name]), name, self.folder / "video.ts",
+                          self.folder / "film.mp4"])  # fmt: skip
 
     def start_server(self):
         folders = [part for name in ("data", "cache", "log", "config") for part in (f"--{name}dir", self.folder / name)]
@@ -136,15 +142,19 @@ class House:
         except subprocess.TimeoutExpired:
             program.kill()
 
-    def watching(self, name: str) -> int:
-        return json.load(web.open(f"http://127.0.0.1:{PORTS[name]}/watching"))
+    def watching(self, name: str, what: str = "watching") -> int:
+        return json.load(web.open(f"http://127.0.0.1:{PORTS[name]}/{what}"))
 
     def written(self) -> str:
         return "".join(file.read_text(errors="ignore") for file in self.folder.rglob("*.log"))
 
 
 def update_guide(admin: Person, starts: bool = False):
-    task = next(task["Id"] for task in admin.ask("GET", "/ScheduledTasks")[1] if task["Key"] == "RefreshGuide")
+    update(admin, "RefreshGuide", starts)
+
+
+def update(admin: Person, what: str, starts: bool):
+    task = next(task["Id"] for task in admin.ask("GET", "/ScheduledTasks")[1] if task["Key"] == what)
     if starts:
         admin.ask("POST", f"/ScheduledTasks/Running/{task}")
     time.sleep(1)
@@ -212,13 +222,133 @@ def run(house: House):
     check_watching(house, mia, ben)
     check_changes(house, admin, mia, ben, places)
     check_recording(house, admin, ben)
+    check_library(house, admin, mia, ben, places)
+    check_catch_up(house, admin, mia, ben, places)
 
     admin.ask("DELETE", places["A"])
-    check("a removed login is hidden at once", mia.owners(LISTS["channels and titles"]) == "")
+    check("a removed login is hidden at once", mia.owners(LISTS["channels and titles"]) + mia.owners(TITLES["films and shows"]) == "")
     update_guide(admin)
+    check("its libraries go too", wait(lambda: names_of(admin) == {"B Films", "B Shows"}), names_of(admin))
     house.stop("server")
     house.start_server()
     check_lists("after removing and a restart", mia=(mia, ""), ben=(ben, "B"), admin=(admin, ""))
+    check_titles("after removing and a restart", mia=(mia, ""), ben=(ben, "B"), admin=(admin, ""))
+
+
+TITLES = {
+    "films and shows": "/Items?recursive=true&includeItemTypes=Movie,Series",
+    "seasons and episodes": "/Items?recursive=true&includeItemTypes=Episode&fields=Path&sortBy=SeriesName",
+    "search for films": "/Items?searchTerm=film&recursive=true&includeItemTypes=Movie",
+    "libraries": "/UserViews",
+}
+
+
+def names_of(admin: Person) -> set[str]:
+    return {folder["Name"] for folder in admin.ask("GET", "/Library/VirtualFolders")[1]} - {"Recordings"}
+
+
+def check_titles(when: str, **expected: tuple[Person, str]):
+    for name, (person, owners) in expected.items():
+        for what, path in TITLES.items():
+            items = [item for item in person.items(path) if item.get("CollectionType") != "livetv" and item["Type"] != "Channel" and item["Name"] != "Recordings"]  # fmt: skip
+            seen = "".join(sorted({(item.get("SeriesName") or item["Name"])[0] for item in items}))
+            check(f"{when}: {what} of {name}", seen == owners, seen)
+        latest = person.ask("GET", f"/Items/Latest?userId={person.id}")[1]
+        seen = "".join(sorted({(item.get("SeriesName") or item["Name"])[0] for item in latest}))
+        check(f"{when}: newest of {name}", seen == owners, seen)
+
+
+def check_library(house: House, admin: Person, mia: Person, ben: Person, places: dict[str, str]):
+    everything = {"IsOn": True, "Groups": {"5": [], "8": []}}
+    # Ben may use only certain libraries, and none was chosen for him.
+    policy = admin.ask("GET", f"/Users/{ben.id}")[1]["Policy"] | {"EnableAllFolders": False, "EnabledFolders": []}
+    admin.ask("POST", f"/Users/{ben.id}/Policy", policy)
+    for place in places.values():
+        choice = admin.ask("GET", place + "/Choice")[1]
+        admin.ask("PUT", place + "/Choice", choice | {"Films": everything, "Shows": everything})
+    films, episodes = TITLES["films and shows"], TITLES["seasons and episodes"]
+    arrived = wait(lambda: all(len(person.items(films)) == 3 and len(person.items(episodes)) == 4 for person in (mia, ben)), 120)
+    check("films and shows arrive", arrived, [len(person.items(way)) for person in (mia, ben) for way in (films, episodes)])
+    check_titles("with films", mia=(mia, "A"), ben=(ben, "B"), admin=(admin, ""))
+
+    film = next((item for item in mia.items(films + "&fields=Overview") if item["Name"] == "A Film"), {})
+    check("a film has its real name and what the provider says", (film.get("ProductionYear"), film.get("Overview")) == (2001, "What happens"), film)
+    theirs = next(item["Id"] for item in ben.items(films) if item["Type"] == "Movie")
+    check("the page of a hidden film", mia.ask("GET", f"/Items/{theirs}?userId={mia.id}")[0] in (403, 404))
+    check("a hidden film does not play", mia.play(theirs) is None)
+    check_film(house, mia, film["Id"])
+
+    admin.ask("PUT", places["B"], {"Viewers": [mia.id, ben.id]})
+    check_titles("shared", mia=(mia, "AB"), ben=(ben, "B"))
+    admin.ask("PUT", places["B"], {"Viewers": [ben.id]})
+    house.stop("A")
+    update(admin, "PersonalTvLibrary", starts=True)
+    check_titles("while the provider is down", mia=(mia, "A"), ben=(ben, "B"))
+    house.start_provider("A")
+    admin.ask("POST", "/Library/Refresh")
+    update(admin, "RefreshLibrary", starts=False)
+    check_titles("after everything was read again", mia=(mia, "A"), ben=(ben, "B"), admin=(admin, ""))
+    check("the place in the film is still known", mia.ask("GET", f"/Items/{film['Id']}?userId={mia.id}")[1]["UserData"]["PlaybackPositionTicks"] > 0)
+
+
+def check_film(house: House, mia: Person, film: str):
+    begin = time.time()
+    source = mia.play(film)
+    print(f"     ready to play after {time.time() - begin:.1f} s")
+    real = (house.folder / "film.mp4").read_bytes()
+    check("a film plays as it is, through the server", bool(source and source["SupportsDirectPlay"] and not source["IsRemote"]), source)
+    check("its length is known", bool(source) and abs(source.get("RunTimeTicks", 0) / 10**7 - FILM) < 2, source)
+    check("the app learns nothing about the provider or the link", not any(
+        secret in json.dumps(source) for secret in ("secretA", "userA", str(PORTS["A"]), "seal", "8096")), source)  # fmt: skip
+    way = f"/Videos/{film}/stream?static=true&mediaSourceId={source['Id']}"
+    with mia.open("GET", way) as video:
+        check("all of the film arrives", video.read() == real)
+    headers = {"Range": f"bytes={len(real) - 1000}-", "Authorization": f'MediaBrowser Token="{mia.token}"'}
+    with web.open(urllib.request.Request(SERVER + way, headers=headers), timeout=60) as video:
+        check("a player can jump", video.status == 206 and video.read() == real[-1000:], video.status)
+    check("never more connections than allowed", house.watching("A", "refused") == 0, house.watching("A", "refused"))
+    played = {"ItemId": film, "MediaSourceId": source["Id"], "PositionTicks": FILM // 3 * 10**7}
+    mia.ask("POST", "/Sessions/Playing", played | {"PositionTicks": 0})
+    mia.ask("POST", "/Sessions/Playing/Stopped", played)
+    resume = lambda: [item["Name"] for item in mia.items("/UserItems/Resume?mediaTypes=Video")]  # noqa: E731
+    check("it can be continued later", wait(lambda: resume() == ["A Film"], 10), resume())
+
+    mine = next(iter(mia.channels().values()))["Id"]
+    channel = mia.play(mine)
+    check("a channel plays right after a film", bool(channel), channel)
+    if channel:
+        mia.stop(channel)
+
+
+def check_catch_up(house: House, admin: Person, mia: Person, ben: Person, places: dict[str, str]):
+    for name, place in places.items():
+        choice = admin.ask("GET", place + "/Choice")[1]
+        admin.ask("PUT", place + "/Choice", choice | {"Groups": {"1": []}, "Changes": {}, "CatchUp": True})
+    update_guide(admin)
+    update(admin, "RefreshInternetChannels", starts=True)
+
+    def folder(person: Person):
+        return next((view for view in person.items("/UserViews") if view["Name"] == "Catch-Up TV"), None)
+
+    for name, person, owner in (("mia", mia, "A"), ("ben", ben, "B")):
+        root = folder(person)
+        check(f"catch-up is there for {name}", bool(root))
+        if not root:
+            continue
+        channels = person.items(f"/Items?parentId={root['Id']}")
+        check(f"only the channels of {name}", [item["Name"] for item in channels] == [f"{owner} News"], channels)
+        programmes = [programme for channel in channels for day in person.items(f"/Items?parentId={channel['Id']}")
+                      for programme in person.items(f"/Items?parentId={day['Id']}")]  # fmt: skip
+        check(f"programmes for {name}", len(programmes) == 3 and all(item["Name"].endswith(f"{owner}show") for item in programmes), programmes)
+        if name == "mia":
+            hidden = [ben.ask("GET", f"/Items/{item['Id']}?userId={ben.id}")[0] for item in (*channels, *programmes)]
+            check("hidden from others", set(hidden) <= {403, 404}, hidden)
+            check("also in the search", ben.owners("/Items?recursive=true&searchTerm=Ashow") == "")
+            source = person.play(programmes[0]["Id"])
+            check("a programme plays", bool(source and source["SupportsDirectPlay"]) and "seal" not in json.dumps(source), source)
+            with person.open("GET", f"/Videos/{programmes[0]['Id']}/stream?static=true&mediaSourceId={source['Id']}") as video:
+                check("the video of it arrives", len(video.read(200_000)) == 200_000)
+    check("nothing for an administrator who does not watch", folder(admin) is None)
 
 
 def check_watching(house: House, mia: Person, ben: Person):
@@ -285,6 +415,11 @@ def check_recording(house: House, admin: Person, ben: Person):
     check("and lets go again", wait(lambda: house.watching("B") == 0, 20))
     files = [file for file in (house.folder / "data").rglob("*show*.*") if file.suffix in (".ts", ".mkv", ".mp4")]
     check("something was recorded", any(file.stat().st_size > 100_000 for file in files), files)
+    # Recordings belong to everyone. Without them, everybody has only their own again.
+    for file in files:
+        file.unlink()
+    admin.ask("POST", "/Library/Refresh")
+    wait(lambda: not ben.items(TITLES["films and shows"]), 30)
 
 
 if __name__ == "__main__":

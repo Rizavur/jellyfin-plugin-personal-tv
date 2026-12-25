@@ -14,6 +14,7 @@ using MediaBrowser.Model.LiveTv;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.Extensions.Logging;
 using PersonalTv.Access;
+using PersonalTv.Files;
 using PersonalTv.Logins;
 using PersonalTv.Xtream;
 
@@ -26,17 +27,22 @@ namespace PersonalTv.Tuner;
 /// <param name="logins">The logins.</param>
 /// <param name="channels">Their channels.</param>
 /// <param name="client">Opens a channel.</param>
+/// <param name="lines">Counts the connections.</param>
 /// <param name="server">This server.</param>
 /// <param name="logger">Where to write what happens.</param>
 public sealed partial class ProviderTuner(
     LoginStore logins,
     ChannelStore channels,
     XtreamClient client,
+    Lines lines,
     IServerApplicationHost server,
     ILogger<ProviderTuner> logger) : ITunerHost
 {
     /// <summary>What Jellyfin calls this kind of tuner in its settings.</summary>
     public const string Kind = "personal-tv";
+
+    /// <summary>How long to wait for a connection that somebody else is about to give back.</summary>
+    private static readonly TimeSpan _patience = TimeSpan.FromSeconds(10);
 
     private volatile Kept? _kept;
 
@@ -119,7 +125,10 @@ public sealed partial class ProviderTuner(
             throw new LiveTvConflictException("Everything that this login allows at the same time is in use.");
         }
 
-        var live = new ChannelStream(client, login, stream, Source(channelId), server.GetApiUrlForLocalAccess(), logger);
+        // A film gives its connection back after each piece, so this is not for long.
+        var line = await lines.Take(login, _patience, cancellationToken).ConfigureAwait(false)
+            ?? throw new LiveTvConflictException("Everything that this login allows at the same time is in use.");
+        var live = new ChannelStream(client, login, stream, line, Source(channelId), server.GetApiUrlForLocalAccess(), logger);
         await live.Open(cancellationToken).ConfigureAwait(false);
         return live;
     }

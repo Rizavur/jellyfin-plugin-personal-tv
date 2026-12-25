@@ -2,11 +2,19 @@
   {
     "guid": "7c0b7f0e-4a55-4f0a-9d55-3f1b1f6d2a41",
     "name": "Personal TV",
-    "overview": "Live TV from Xtream providers, with a login for each person",
-    "description": "Each login belongs to the people who may watch with it. Everyone else does not see its channels.",
+    "overview": "Live TV, films and shows from Xtream providers, with a login for each person",
+    "description": "Each login belongs to the people who may watch with it. Everyone else sees nothing of it.",
     "owner": "Rizavur",
     "category": "LiveTV",
     "versions": [
+      {
+        "version": "0.2.0.0",
+        "changelog": "Films, shows and catch-up, each only for the people of the login.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/Rizavur/jellyfin-plugin-personal-tv/main/dist/personal-tv_0.2.0.0.zip",
+        "checksum": "e7242604194fe1845e04504da7723f2c",
+        "timestamp": "2026-12-25T13:35:36Z"
+      },
       {
         "version": "0.1.0.0",
         "changelog": "",

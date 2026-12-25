@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using PersonalTv.Access;
 using PersonalTv.Guide;
+using PersonalTv.Library;
 using PersonalTv.Tuner;
 using PersonalTv.Xtream;
 
@@ -16,6 +17,8 @@ namespace PersonalTv.Logins;
 /// <param name="client">Asks the provider.</param>
 /// <param name="channels">Their channels.</param>
 /// <param name="guides">Their guides.</param>
+/// <param name="titles">Their films and shows.</param>
+/// <param name="shelves">Their libraries.</param>
 /// <param name="settings">Tells Jellyfin.</param>
 public sealed class LoginKeeper(
     LoginStore logins,
@@ -23,6 +26,8 @@ public sealed class LoginKeeper(
     XtreamClient client,
     ChannelStore channels,
     GuideStore guides,
+    TitleStore titles,
+    ShelfKeeper shelves,
     TunerSettings settings) : IHostedService, IDisposable
 {
     private readonly SemaphoreSlim _turn = new(1);
@@ -66,6 +71,7 @@ public sealed class LoginKeeper(
             {
                 channels.Forget(login.Id);
                 guides.Forget(login.Id);
+                titles.Forget(login.Id);
             }
             else
             {
@@ -83,6 +89,17 @@ public sealed class LoginKeeper(
         if (!isSameWay || !ReferenceEquals(last!.Choice, login.Choice))
         {
             settings.UpdateGuide();
+        }
+
+        if (!isSameWay || !ReferenceEquals(last!.Films, login.Films) || !ReferenceEquals(last.Shows, login.Shows)
+            || !last.Viewers.SequenceEqual(login.Viewers))
+        {
+            shelves.UpdateSoon();
+        }
+
+        if ((last?.ShowsCatchUp ?? false) != login.ShowsCatchUp || (login.ShowsCatchUp && !ReferenceEquals(last!.Choice, login.Choice)))
+        {
+            settings.UpdateCatchUp();
         }
 
         return login;
@@ -104,6 +121,7 @@ public sealed class LoginKeeper(
 
             channels.Forget(id);
             guides.Forget(id);
+            titles.Forget(id);
             await access.Apply(logins.All, CancellationToken.None).ConfigureAwait(false);
             settings.Match(logins.All);
         }
@@ -112,8 +130,10 @@ public sealed class LoginKeeper(
             _turn.Release();
         }
 
-        // Jellyfin removes the channels with this. Until then, they are hidden from everybody.
+        // Jellyfin removes everything with these. Until then, it is hidden from everybody.
         settings.UpdateGuide();
+        settings.UpdateCatchUp();
+        shelves.UpdateSoon();
         return true;
     }
 

@@ -5,6 +5,7 @@ using Jellyfin.Data.Events.Users;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Model.Globalization;
@@ -126,13 +127,13 @@ public sealed class AccessTests
 
     /// <summary>Jellyfin takes the channels away only with its next update, and the server can be restarted before.</summary>
     [Fact]
-    public async Task ARemovedLoginIsHiddenUntilItsChannelsAreGone()
+    public async Task ARemovedLoginIsHiddenUntilNothingOfItIsLeft()
     {
         await using var provider = await PretendProvider.Start();
         using var house = new House("Mia");
         var mia = house.Person("Mia");
         var login = await house.Keeper.Save(provider.Login(mia.Id), default);
-        house.Library.Add(new LiveTvChannel { ExternalId = ProviderTuner.IdOf(login.Id, 11) });
+        house.Library.Add(new Movie { Tags = [AccessTags.Of(login.Id)] });
 
         await house.Keeper.Remove(login.Id, default);
         Assert.Equal([AccessTags.Of(login.Id)], House.HiddenFrom(mia));

@@ -4,7 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
-using Jellyfin.Data.Enums;
 using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
@@ -13,7 +12,6 @@ using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PersonalTv.Logins;
-using PersonalTv.Tuner;
 
 namespace PersonalTv.Access;
 
@@ -23,7 +21,7 @@ namespace PersonalTv.Access;
 /// </summary>
 /// <param name="logins">The logins.</param>
 /// <param name="users">The accounts.</param>
-/// <param name="library">Knows which channels are still there.</param>
+/// <param name="library">Knows what is still there.</param>
 /// <param name="logger">Where to write what happens.</param>
 public sealed partial class AccessKeeper(
     LoginStore logins,
@@ -39,8 +37,12 @@ public sealed partial class AccessKeeper(
         users.OnUserUpdated += OnUserUpdated;
         if (logins.Gone.Count > 0)
         {
-            var channels = library.GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.LiveTvChannel] });
-            logins.ForgetGone(channels.Select(channel => ProviderTuner.Meaning(channel.ExternalId)?.Login ?? Guid.Empty).ToHashSet());
+            // Channels, films and programmes of a removed login all carry its tag.
+            logins.ForgetGone(logins.Gone.Where(login => library.GetItemList(new InternalItemsQuery
+            {
+                IncludeInheritedTags = [AccessTags.Of(login)],
+                Limit = 1,
+            }).Count > 0).ToHashSet());
         }
 
         await Apply(logins.All, cancellationToken).ConfigureAwait(false);

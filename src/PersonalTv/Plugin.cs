@@ -26,7 +26,7 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
     public override Guid Id => Key;
 
     /// <inheritdoc />
-    public override string Description => "Live TV from Xtream providers, with a login for each person.";
+    public override string Description => "Live TV, films and shows from Xtream providers, with a login for each person.";
 
     /// <inheritdoc />
     public IEnumerable<PluginPageInfo> GetPages() =>

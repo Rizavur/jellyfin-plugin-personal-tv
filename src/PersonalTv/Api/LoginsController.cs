@@ -11,6 +11,7 @@ using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using PersonalTv.Library;
 using PersonalTv.Logins;
 using PersonalTv.Tuner;
 using PersonalTv.Xtream;
@@ -21,6 +22,7 @@ namespace PersonalTv.Api;
 /// <param name="logins">The logins.</param>
 /// <param name="keeper">Changes them.</param>
 /// <param name="channels">Their channels.</param>
+/// <param name="titles">Their films and shows.</param>
 /// <param name="client">Asks the provider.</param>
 /// <param name="users">The accounts.</param>
 /// <param name="plugins">Finds the settings of this plugin.</param>
@@ -32,6 +34,7 @@ public sealed class LoginsController(
     LoginStore logins,
     LoginKeeper keeper,
     ChannelStore channels,
+    TitleStore titles,
     XtreamClient client,
     IUserManager users,
     IPluginManager plugins) : ControllerBase
@@ -183,26 +186,87 @@ public sealed class LoginsController(
             return [.. list.Channels.Where(channel => login.Choice.Shows(channel.Group, channel.Stream)).Select(Message)];
         }).ConfigureAwait(false);
 
-    /// <summary>Which channels are shown.</summary>
+    /// <summary>The groups of films or shows to choose from.</summary>
+    /// <param name="id">The id of the login.</param>
+    /// <param name="kind">"Film" or "Show".</param>
+    /// <param name="cancellation">Stops it.</param>
+    /// <returns>All groups with something in them.</returns>
+    [HttpGet("Logins/{id:guid}/Titles/{kind}/Groups")]
+    public async Task<ActionResult<IReadOnlyList<TitleGroupMessage>>> GetTitleGroups(Guid id, TitleKind kind, CancellationToken cancellation) =>
+        await With<IReadOnlyList<TitleGroupMessage>>(id, async login =>
+        {
+            var list = await titles.Everything(login, kind, mayBeOld: true, cancellation).ConfigureAwait(false);
+            var counts = list.Titles.SelectMany(title => title.Groups).CountBy(group => group).ToDictionary();
+            return [.. from provided in list.Groups
+                       let count = counts.GetValueOrDefault(provided.Id)
+                       where count > 0
+                       select new TitleGroupMessage(provided.Id, provided.Name, count)];
+        }).ConfigureAwait(false);
+
+    /// <summary>The films or shows of a group to choose from.</summary>
+    /// <param name="id">The id of the login.</param>
+    /// <param name="kind">"Film" or "Show".</param>
+    /// <param name="group">The provider's id of the group, which can hold any character.</param>
+    /// <param name="cancellation">Stops it.</param>
+    /// <returns>All of them.</returns>
+    [HttpGet("Logins/{id:guid}/Titles/{kind}")]
+    public async Task<ActionResult<IReadOnlyList<TitleMessage>>> GetTitles(
+        Guid id,
+        TitleKind kind,
+        [FromQuery] string group,
+        CancellationToken cancellation) =>
+        await With<IReadOnlyList<TitleMessage>>(id, async login =>
+        {
+            var list = await titles.Everything(login, kind, mayBeOld: true, cancellation).ConfigureAwait(false);
+            return [.. list.Titles.Where(title => title.Groups.Contains(group))
+                .Select(title => new TitleMessage(title.Id, title.Name, title.Year, title.Picture))];
+        }).ConfigureAwait(false);
+
+    /// <summary>What is shown.</summary>
     /// <param name="id">The id of the login.</param>
     /// <returns>The choice.</returns>
     [HttpGet("Logins/{id:guid}/Choice")]
-    public ActionResult<ChannelChoice> GetChoice(Guid id) => Editable(id, Me()) is { } login ? Ok(login.Choice) : NotFound();
+    public ActionResult<ChoiceMessage> GetChoice(Guid id) => Editable(id, Me()) is { } login
+        ? Ok(new ChoiceMessage
+        {
+            Groups = login.Choice.Groups,
+            Changes = login.Choice.Changes,
+            Films = login.Films,
+            Shows = login.Shows,
+            CatchUp = login.ShowsCatchUp,
+        })
+        : NotFound();
 
-    /// <summary>Chooses which channels are shown. The guide is updated afterwards, which can take minutes.</summary>
+    /// <summary>
+    /// Chooses what is shown. The guide and the libraries are updated afterwards, which can take minutes.
+    /// </summary>
     /// <param name="id">The id of the login.</param>
     /// <param name="choice">The choice.</param>
     /// <param name="cancellation">Stops it.</param>
     /// <returns>The login as it is now.</returns>
     [HttpPut("Logins/{id:guid}/Choice")]
-    public async Task<ActionResult<LoginMessage>> SetChoice(Guid id, [FromBody] ChannelChoice choice, CancellationToken cancellation)
+    public async Task<ActionResult<LoginMessage>> SetChoice(Guid id, [FromBody] ChoiceMessage choice, CancellationToken cancellation)
     {
         var me = Me();
         var changes = choice.Changes.Where(change => !change.Value.IsEmpty).ToDictionary();
-        return Editable(id, me) is { } login
-            ? await Save(login with { Choice = choice with { Changes = changes } }, me, cancellation).ConfigureAwait(false)
-            : NotFound();
+        if (Editable(id, me) is not { } login)
+        {
+            return NotFound();
+        }
+
+        // Only what is different becomes something new, because that is what is read again.
+        var next = login with { ShowsCatchUp = choice.CatchUp ?? login.ShowsCatchUp };
+        next = IsSame(login.Choice.Groups, choice.Groups) && login.Choice.Changes.Count == changes.Count && !login.Choice.Changes.Except(changes).Any()
+            ? next : next with { Choice = new ChannelChoice { Groups = choice.Groups, Changes = changes } };
+        next = choice.Films is not { } films || (films.IsOn == login.Films.IsOn && IsSame(login.Films.Groups, films.Groups))
+            ? next : next with { Films = films };
+        next = choice.Shows is not { } shows || (shows.IsOn == login.Shows.IsOn && IsSame(login.Shows.Groups, shows.Groups))
+            ? next : next with { Shows = shows };
+        return await Save(next, me, cancellation).ConfigureAwait(false);
     }
+
+    private static bool IsSame(IReadOnlyDictionary<string, IReadOnlyList<int>> one, IReadOnlyDictionary<string, IReadOnlyList<int>> other) =>
+        one.Count == other.Count && one.All(group => other.TryGetValue(group.Key, out var entries) && group.Value.ToHashSet().SetEquals(entries));
 
     private static string? Name(string? text)
     {
@@ -211,7 +275,7 @@ public sealed class LoginsController(
     }
 
     private static ChannelMessage Message(XtreamChannel channel) =>
-        new(channel.Stream, channel.Name, channel.Number, channel.Logo, channel.GuideId is not null);
+        new(channel.Stream, channel.Name, channel.Number, channel.Logo, channel.GuideId is not null, channel.ArchiveDays);
 
     private Person Me()
     {

@@ -32,9 +32,14 @@ public sealed class TunerSettings(IConfigurationManager settings, ITaskManager t
     }
 
     /// <summary>Asks for the channels and the guide again.</summary>
-    public void UpdateGuide()
+    public void UpdateGuide() => Start("RefreshGuide");
+
+    /// <summary>Asks for the programmes that were already on again.</summary>
+    public void UpdateCatchUp() => Start("RefreshInternetChannels");
+
+    private void Start(string key)
     {
-        if (tasks.ScheduledTasks.FirstOrDefault(task => task.ScheduledTask.Key == "RefreshGuide") is not { } update)
+        if (tasks.ScheduledTasks.FirstOrDefault(task => task.ScheduledTask.Key == key) is not { } update)
         {
             return;
         }

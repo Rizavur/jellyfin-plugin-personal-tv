@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,7 +20,7 @@ namespace PersonalTv.Xtream;
 /// </remarks>
 public sealed class XtreamClient : IDisposable
 {
-    private const string Agent = "PersonalTV/0.1";
+    private const string Agent = "PersonalTV/0.2";
 
     private static readonly TimeSpan _patience = TimeSpan.FromSeconds(30);
 
@@ -96,6 +97,39 @@ public sealed class XtreamClient : IDisposable
         return [.. XtreamJson.Channels(await Ask(login, action, cancellation).ConfigureAwait(false))];
     }
 
+    /// <summary>Asks for the groups of films or shows.</summary>
+    /// <param name="login">The login.</param>
+    /// <param name="kind">Which of the two.</param>
+    /// <param name="cancellation">Stops it.</param>
+    /// <returns>All of them, in the provider's order.</returns>
+    public async Task<IReadOnlyList<XtreamGroup>> GetGroups(TvLogin login, TitleKind kind, CancellationToken cancellation)
+    {
+        var action = kind == TitleKind.Film ? "get_vod_categories" : "get_series_categories";
+        return [.. XtreamJson.Groups(await Ask(login, action, cancellation).ConfigureAwait(false))];
+    }
+
+    /// <summary>Asks for all films or shows, whether they are chosen or not.</summary>
+    /// <param name="login">The login.</param>
+    /// <param name="kind">Which of the two.</param>
+    /// <param name="cancellation">Stops it.</param>
+    /// <returns>All of them, in the provider's order.</returns>
+    public async Task<IReadOnlyList<XtreamTitle>> GetTitles(TvLogin login, TitleKind kind, CancellationToken cancellation)
+    {
+        var action = kind == TitleKind.Film ? "get_vod_streams" : "get_series";
+        return [.. XtreamJson.Titles(await Ask(login, action, cancellation).ConfigureAwait(false))];
+    }
+
+    /// <summary>Asks for the episodes of a show.</summary>
+    /// <param name="login">The login.</param>
+    /// <param name="show">The provider's id of the show.</param>
+    /// <param name="cancellation">Stops it.</param>
+    /// <returns>All of them.</returns>
+    public async Task<IReadOnlyList<XtreamEpisode>> GetEpisodes(TvLogin login, int show, CancellationToken cancellation)
+    {
+        var action = string.Create(CultureInfo.InvariantCulture, $"get_series_info&series_id={show}");
+        return [.. XtreamJson.Episodes(await Ask(login, action, cancellation).ConfigureAwait(false))];
+    }
+
     /// <summary>Asks for the programmes of one channel.</summary>
     /// <param name="login">The login.</param>
     /// <param name="stream">The channel.</param>
@@ -130,6 +164,26 @@ public sealed class XtreamClient : IDisposable
             $"live/{Uri.EscapeDataString(login.UserName)}/{Uri.EscapeDataString(login.Password)}/{stream}.ts");
         return Open(login, new Uri(login.Address, way), cancellation);
     }
+
+    /// <summary>Opens a part of a film, an episode or something from the archive.</summary>
+    /// <param name="login">The login.</param>
+    /// <param name="way">Where it is, after the user name and the password. Such as "movie" and "123.mkv".</param>
+    /// <param name="part">Which bytes. Null for all of it.</param>
+    /// <param name="cancellation">Stops it, also while it is read.</param>
+    /// <returns>The answer, which can be all of it even if only a part was asked for. To be closed by the caller.</returns>
+    internal Task<HttpResponseMessage> OpenFile(TvLogin login, (string Kind, string File) way, RangeHeaderValue? part, CancellationToken cancellation)
+    {
+        var path = $"{way.Kind}/{Uri.EscapeDataString(login.UserName)}/{Uri.EscapeDataString(login.Password)}/{way.File}";
+        return Answer(login, new Uri(login.Address, path), part, cancellation);
+    }
+
+    /// <summary>Opens a poster. The provider says where it is, so it must not lead into the home network either.</summary>
+    /// <param name="login">The login.</param>
+    /// <param name="address">Where it is.</param>
+    /// <param name="cancellation">Stops it.</param>
+    /// <returns>The answer, to be closed by the caller.</returns>
+    internal Task<HttpResponseMessage> OpenPicture(TvLogin login, Uri address, CancellationToken cancellation) =>
+        Answer(login, address, null, cancellation);
 
     /// <inheritdoc />
     public void Dispose()
@@ -184,18 +238,30 @@ public sealed class XtreamClient : IDisposable
 
     private async Task<Stream> Open(TvLogin login, Uri address, CancellationToken cancellation)
     {
+        var response = await Answer(login, address, null, cancellation).ConfigureAwait(false);
+        try
+        {
+            // Closing it closes the connection too, which is what lets the next channel in where only one is allowed.
+            return await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
+    private async Task<HttpResponseMessage> Answer(TvLogin login, Uri address, RangeHeaderValue? part, CancellationToken cancellation)
+    {
         HttpResponseMessage? response = null;
         try
         {
+            using var question = new HttpRequestMessage(HttpMethod.Get, address);
+            question.Headers.Range = part;
             var http = login.Owner is null ? _anywhere : _internet;
-            response = await http.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new XtreamException(Meaning(response.StatusCode));
-            }
-
-            // Closing it closes the connection too, which is what lets the next channel in where only one is allowed.
-            return await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+            response = await http.SendAsync(question, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+            return response.IsSuccessStatusCode || (part is not null && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                ? response : throw new XtreamException(Meaning(response.StatusCode));
         }
         catch (HttpRequestException problem)
         {

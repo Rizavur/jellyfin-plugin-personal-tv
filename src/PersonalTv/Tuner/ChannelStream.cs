@@ -30,6 +30,7 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     private readonly XtreamClient _client;
     private readonly TvLogin _login;
     private readonly int _stream;
+    private readonly IDisposable _line;
     private readonly ILogger _logger;
     private readonly LiveBuffer _buffer = new();
     private readonly CancellationTokenSource _closing = new();
@@ -39,14 +40,16 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     /// <param name="client">Opens the channel.</param>
     /// <param name="login">With whose login.</param>
     /// <param name="stream">The provider's id of the channel.</param>
+    /// <param name="line">The connection it may use. Given back when the channel is closed.</param>
     /// <param name="source">What Jellyfin's player is told. Its path is set here.</param>
     /// <param name="server">How this server is reached from itself.</param>
     /// <param name="logger">Where to write what happens.</param>
-    public ChannelStream(XtreamClient client, TvLogin login, int stream, MediaSourceInfo source, string server, ILogger logger)
+    public ChannelStream(XtreamClient client, TvLogin login, int stream, IDisposable line, MediaSourceInfo source, string server, ILogger logger)
     {
         _client = client;
         _login = login;
         _stream = stream;
+        _line = line;
         _logger = logger;
         MediaSource = source;
         TunerHostId = login.Id.ToString("N", CultureInfo.InvariantCulture);
@@ -159,6 +162,7 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
         {
             EnableStreamSharing = false;
             _buffer.End();
+            _line.Dispose();
         }
     }
 

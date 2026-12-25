@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace PersonalTv.Xtream;
 
@@ -57,4 +58,52 @@ public sealed record XtreamProgramme(DateTimeOffset Start, DateTimeOffset End, s
 
     /// <summary>Gets a value indicating whether it was shown before.</summary>
     public bool IsRepeat { get; init; }
+
+    /// <summary>
+    /// Gets when it begins on the provider's own clock, such as "2026-12-25 20:00:00". Its archive goes by that, and
+    /// nobody says which time zone it is.
+    /// </summary>
+    public string? WallClock { get; init; }
 }
+
+/// <summary>What a provider has besides channels.</summary>
+public enum TitleKind
+{
+    /// <summary>Films.</summary>
+    Film,
+
+    /// <summary>Shows, which have episodes.</summary>
+    Show,
+}
+
+/// <summary>A film or a show.</summary>
+/// <param name="Id">The provider's id.</param>
+/// <param name="Name">What the provider calls it, often with a language and a quality around the title.</param>
+/// <param name="Groups">The ids of its groups, the main one first.</param>
+public sealed record XtreamTitle(int Id, string Name, IReadOnlyList<string> Groups)
+{
+    /// <summary>Gets what kind of file it is, such as "mkv". Null for shows.</summary>
+    public string? Extension { get; init; }
+
+    /// <summary>Gets the year it came out.</summary>
+    public int? Year { get; init; }
+
+    /// <summary>Gets its number at The Movie Database.</summary>
+    public int? Tmdb { get; init; }
+
+    /// <summary>Gets the address of its poster.</summary>
+    public string? Picture { get; init; }
+
+    /// <summary>Gets what it is about.</summary>
+    public string? Text { get; init; }
+
+    /// <summary>Gets a number that differs after a new episode. Null if the provider does not say.</summary>
+    public long? Changed { get; init; }
+}
+
+/// <summary>An episode of a show.</summary>
+/// <param name="Id">The provider's id.</param>
+/// <param name="Season">The season. Zero for specials.</param>
+/// <param name="Number">Its number in there.</param>
+/// <param name="Extension">What kind of file it is, such as "mkv".</param>
+public sealed record XtreamEpisode(int Id, int Season, int Number, string Extension);

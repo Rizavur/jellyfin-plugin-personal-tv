@@ -69,7 +69,40 @@ public sealed record GroupMessage(string Id, string Name, int Channels);
 /// <param name="Number">Its number.</param>
 /// <param name="Logo">The address of its picture.</param>
 /// <param name="HasGuide">Whether it is in the guide.</param>
-public sealed record ChannelMessage(int Stream, string Name, int Number, string? Logo, bool HasGuide);
+/// <param name="ArchiveDays">For how many days its programmes can be watched later.</param>
+public sealed record ChannelMessage(int Stream, string Name, int Number, string? Logo, bool HasGuide, int ArchiveDays);
+
+/// <summary>A group of films or shows to choose from.</summary>
+/// <param name="Id">The provider's id.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="Titles">How many films or shows are in it.</param>
+public sealed record TitleGroupMessage(string Id, string Name, int Titles);
+
+/// <summary>A film or show to choose, as the provider calls it.</summary>
+/// <param name="Id">The provider's id.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="Year">When it came out.</param>
+/// <param name="Picture">The address of its poster.</param>
+public sealed record TitleMessage(int Id, string Name, int? Year, string? Picture);
+
+/// <summary>What of a login is shown. What is missing stays as it is, except for the channels.</summary>
+public sealed record ChoiceMessage
+{
+    /// <summary>Gets the chosen groups of channels. See <see cref="ChannelChoice"/>.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<int>> Groups { get; init; } = new Dictionary<string, IReadOnlyList<int>>();
+
+    /// <summary>Gets other names, numbers and pictures for channels.</summary>
+    public IReadOnlyDictionary<int, ChannelChange> Changes { get; init; } = new Dictionary<int, ChannelChange>();
+
+    /// <summary>Gets which films there are.</summary>
+    public TitleChoice? Films { get; init; }
+
+    /// <summary>Gets which shows there are.</summary>
+    public TitleChoice? Shows { get; init; }
+
+    /// <summary>Gets whether programmes that were already on are shown.</summary>
+    public bool? CatchUp { get; init; }
+}
 
 /// <summary>Why something did not work.</summary>
 /// <param name="Problem">A word that apps can turn into a sentence.</param>

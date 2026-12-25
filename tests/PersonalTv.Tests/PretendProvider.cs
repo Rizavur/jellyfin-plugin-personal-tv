@@ -42,6 +42,35 @@ internal sealed class PretendProvider : IAsyncDisposable
          "nonsense"]
         """;
 
+    public string Films { get; set; } = """
+        [{"num":1,"name":"EN - Dune (2021) [4K]","stream_id":501,"container_extension":"mkv","category_id":"5","tmdb":"438631","stream_icon":"http://posters/501.jpg"},
+         {"num":2,"name":"Dune (2021)","stream_id":"502","container_extension":"mp4","category_id":"5","category_ids":[5,6]},
+         {"num":3,"name":"A Quiet House","stream_id":503,"container_extension":"mp4","category_id":"6"}]
+        """;
+
+    public string Shows { get; set; } = """
+        [{"num":1,"name":"The Lake (2020)","series_id":70,"category_id":"8","last_modified":"1798000000","plot":"A lake.","cover":""},
+         {"num":2,"name":"Nobody Home","series_id":71,"category_id":"8"}]
+        """;
+
+    public string Episodes { get; set; } = """
+        {"seasons":[],"info":{"name":"The Lake"},"episodes":{
+          "1":[{"id":"900","episode_num":1,"title":"The Lake - S01E01","container_extension":"mkv","season":1},{"id":"901","episode_num":"2","container_extension":"mkv","season":1}],
+          "2":[{"id":"910","episode_num":1,"container_extension":"mp4"}]}}
+        """;
+
+    /// <summary>What is in every film.</summary>
+    public byte[] Film { get; set; } = [.. Enumerable.Range(0, 6_000_000).Select(number => (byte)(number / 251))];
+
+    /// <summary>Some providers send only whole files.</summary>
+    public bool KnowsRanges { get; set; } = true;
+
+    /// <summary>How many of the next pieces are refused.</summary>
+    public int Refusals { get; set; }
+
+    /// <summary>The most pieces that were ever asked for at the same time.</summary>
+    public int MostAtOnce { get; private set; }
+
     /// <summary>How many connections are open to channels.</summary>
     public int Watching => Volatile.Read(ref _watching);
 
@@ -70,7 +99,7 @@ internal sealed class PretendProvider : IAsyncDisposable
 
     private void Listen()
     {
-        _app.MapGet("/player_api.php", (string username, string password, string? action, string? stream_id, string? category_id) =>
+        _app.MapGet("/player_api.php", (string username, string password, string? action, string? stream_id, string? category_id, string? series_id) =>
         {
             Questions.Enqueue(action ?? "account");
             if (IsDown)
@@ -89,11 +118,19 @@ internal sealed class PretendProvider : IAsyncDisposable
                 "get_live_categories" => """[{"category_id":"1","category_name":"UK","parent_id":0},{"category_id":2,"category_name":"Kids"},{"category_id":"3","category_name":"Empty"}]""",
                 "get_live_streams" => category_id is null or "1" ? Channels : "[]",
                 "get_simple_data_table" when stream_id == "11" => $$"""
-                    {"epg_listings":[{"title":"{{Base64("The News")}}","description":"{{Base64("What happened")}}","start_timestamp":"1798200000","stop_timestamp":"1798203600"}]}
+                    {"epg_listings":[{"title":"{{Base64("The News")}}","description":"{{Base64("What happened")}}","start":"2026-12-25 13:00:00","start_timestamp":"1798200000","stop_timestamp":"1798203600"}]}
                     """,
+                "get_vod_categories" => """[{"category_id":"5","category_name":"New"},{"category_id":"6","category_name":"Old"}]""",
+                "get_vod_streams" => Films,
+                "get_series_categories" => """[{"category_id":"8","category_name":"Drama"}]""",
+                "get_series" => Shows,
+                "get_series_info" => series_id is "70" ? Episodes : "[]",
                 _ => "[]",
             });
         });
+        _app.MapGet("/movie/{user}/{password}/{file}", SendFile);
+        _app.MapGet("/series/{user}/{password}/{file}", SendFile);
+        _app.MapGet("/timeshift/{user}/{password}/{minutes}/{start}/{file}", SendFile);
         _app.MapGet("/xmltv.php", (string username, string password) =>
         {
             Questions.Enqueue("guide");
@@ -103,6 +140,21 @@ internal sealed class PretendProvider : IAsyncDisposable
 
         static IResult Json(string text) => Results.Text(text, "application/json");
         static string Base64(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+    }
+
+    private async Task SendFile(HttpContext context)
+    {
+        Questions.Enqueue(Uri.UnescapeDataString(context.Request.Path));
+        if (Refusals > 0)
+        {
+            Refusals--;
+            context.Response.StatusCode = 503;
+            return;
+        }
+
+        MostAtOnce = Math.Max(MostAtOnce, Interlocked.Increment(ref _watching));
+        await Results.Bytes(Film, "video/mp4", enableRangeProcessing: KnowsRanges).ExecuteAsync(context);
+        Interlocked.Decrement(ref _watching);
     }
 
     /// <summary>Sends numbered packets, as fast as they are taken.</summary>
