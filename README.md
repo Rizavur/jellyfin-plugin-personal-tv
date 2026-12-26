@@ -66,6 +66,9 @@ Use it only with services that you may lawfully watch.
 With a Jellyfin 12.4 at hand, the whole thing can be tried on a real server, with pretend providers and people:
 
     python3 tests/real-server/check.py <folder with jellyfin.dll> build
+    python3 tests/real-server/page.py <folder with jellyfin.dll> build <folder with Jellyfin's built web page>
+
+The second one clicks through the settings in Jellyfin's real web page.
 
 The last line of the first block makes a zip and a `manifest.json`. The address of that manifest is what goes into Jellyfin under
 Plugins → Repositories.

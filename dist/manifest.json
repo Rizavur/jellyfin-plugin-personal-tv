@@ -8,6 +8,14 @@
     "category": "LiveTV",
     "versions": [
       {
+        "version": "0.2.1.0",
+        "changelog": "The settings page works in Jellyfin. Adding a login failed there before.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/Rizavur/jellyfin-plugin-personal-tv/main/dist/personal-tv_0.2.1.0.zip",
+        "checksum": "81563b8ea6ecff049d92e43f1f57b2f0",
+        "timestamp": "2026-12-26T06:27:29Z"
+      },
+      {
         "version": "0.2.0.0",
         "changelog": "Films, shows and catch-up, each only for the people of the login.",
         "targetAbi": "12.4.0.0",

@@ -95,8 +95,9 @@ class Person:
 class House:
     """The server and the providers."""
 
-    def __init__(self, jellyfin: Path, plugin: Path):
+    def __init__(self, jellyfin: Path, plugin: Path, page: Path | None = None):
         self.jellyfin = jellyfin
+        self.page = ["--webdir", page] if page else ["--nowebclient"]
         self.folder = Path(tempfile.mkdtemp(prefix="personal-tv-"))
         self.running: dict[str, subprocess.Popen] = {}
         subprocess.run(
@@ -118,7 +119,7 @@ class House:
 
     def start_server(self):
         folders = [part for name in ("data", "cache", "log", "config") for part in (f"--{name}dir", self.folder / name)]
-        self.start("server", ["dotnet", self.jellyfin / "jellyfin.dll", "--nowebclient", *folders])
+        self.start("server", ["dotnet", self.jellyfin / "jellyfin.dll", *self.page, *folders])
 
         def answers():
             try:

@@ -73,8 +73,9 @@
       let choice = null; // What it shows, as it was loaded.
       let kinds = []; // Channels, films and shows, each with its groups. Only those that the provider has.
 
-      const part = (name) => page.querySelector(`[data-part="${name}"]`);
-      const field = (name) => page.querySelector(`[data-field="${name}"]`);
+      // Jellyfin takes a dollar sign with braces for a text to translate, so no template strings here.
+      const part = (name) => page.querySelector('[data-part="' + name + '"]');
+      const field = (name) => page.querySelector('[data-field="' + name + '"]');
 
       function ask(type, path, body) {
         const request = { type, url: ApiClient.getUrl('PersonalTv/' + path) };
@@ -96,9 +97,15 @@
         }
       }
 
+      /** Jellyfin's page fails on createElement with options, so it gets to know what this is once it is on the page. */
+      function element(tag, is) {
+        const made = document.createElement(tag);
+        made.setAttribute('is', is);
+        return made;
+      }
+
       function button(text, act) {
-        const made = document.createElement('button', { is: 'emby-button' });
-        made.setAttribute('is', 'emby-button');
+        const made = element('button', 'emby-button');
         made.type = 'button';
         made.className = 'raised';
         made.textContent = text;
@@ -110,8 +117,7 @@
       function checkbox(text, value, isOn) {
         const label = document.createElement('label');
         label.className = 'emby-checkbox-label';
-        const box = document.createElement('input', { is: 'emby-checkbox' });
-        box.setAttribute('is', 'emby-checkbox');
+        const box = element('input', 'emby-checkbox');
         Object.assign(box, { type: 'checkbox', value, checked: isOn });
         const name = document.createElement('span');
         name.textContent = text;
@@ -144,15 +150,15 @@
         about.className = 'secondary';
         const viewers = people.filter((person) => login.Viewers.includes(person.Id)).map((person) => person.Name);
         about.textContent = (viewers.join(', ') || 'Nobody may watch')
-          + (login.Channels === null ? '' : ` · ${login.Channels} channels`);
+          + (login.Channels === null ? '' : ' · ' + login.Channels + ' channels');
         body.append(name, about);
         line.append(body, button('Edit', () => run(() => showForm(login))), button('Remove', () => remove(login)));
         return line;
       }
 
       function remove(login) {
-        Dashboard.confirm('Its channels, films and shows go away, also as favourites. What was recorded stays.', `Remove ${login.Name}?`, (isSure) => {
-          if (isSure) run(async () => { await ask('DELETE', `Logins/${login.Id}`); await showList(); });
+        Dashboard.confirm('Its channels, films and shows go away, also as favourites. What was recorded stays.', 'Remove ' + login.Name + '?', (isSure) => {
+          if (isSure) run(async () => { await ask('DELETE', 'Logins/' + login.Id); await showList(); });
         });
       }
 
@@ -160,10 +166,10 @@
         choice = null;
         kinds = [];
         if (login) {
-          const groupsOf = (path) => ask('GET', `Logins/${login.Id}/${path}`).catch(() => []);
+          const groupsOf = (path) => ask('GET', 'Logins/' + login.Id + '/' + path).catch(() => []);
           // Without the provider, everything else can still be changed.
           const [chosenNow, channels, films, shows] = await Promise.all([
-            ask('GET', `Logins/${login.Id}/Choice`), groupsOf('Groups'), groupsOf('Titles/Film/Groups'), groupsOf('Titles/Show/Groups')
+            ask('GET', 'Logins/' + login.Id + '/Choice'), groupsOf('Groups'), groupsOf('Titles/Film/Groups'), groupsOf('Titles/Show/Groups')
           ]);
           choice = chosenNow;
           kinds = [
@@ -192,16 +198,16 @@
         const title = document.createElement('h3');
         title.className = 'checkboxListLabel';
         title.textContent = kind.title;
-        const search = document.createElement('input', { is: 'emby-input' });
-        search.setAttribute('is', 'emby-input');
+        const search = element('input', 'emby-input');
         Object.assign(search, { type: 'search', placeholder: 'Search' });
-        search.setAttribute('aria-label', `Search ${kind.title.toLowerCase()}`);
+        search.setAttribute('aria-label', 'Search ' + kind.title.toLowerCase());
         const list = document.createElement('div');
         list.className = 'checkboxList paperList';
         list.style.cssText = 'padding:.5em 1em;max-height:24em;overflow:auto;margin:.5em 0 2em';
         list.append(...kind.groups.map((group) => {
           const some = kind.chosen[group.Id] && kind.chosen[group.Id].length;
-          return checkbox(`${group.Name} (${some ? some + ' of ' : ''}${group[kind.count]})`, group.Id, group.Id in kind.chosen);
+          const count = (some ? some + ' of ' : '') + group[kind.count];
+          return checkbox(group.Name + ' (' + count + ')', group.Id, group.Id in kind.chosen);
         }));
         search.addEventListener('input', () => {
           const wanted = search.value.toLowerCase();
@@ -230,12 +236,12 @@
           await showForm(await ask('POST', 'Logins', draft));
           return;
         }
-        await ask('PUT', `Logins/${current.Id}`, draft);
+        await ask('PUT', 'Logins/' + current.Id, draft);
         if (!part('contents').classList.contains('hide')) {
           const [channels, films, shows] = kinds.map(groupsNow);
           const titles = (kind, last, groups) => (kind.list ? { IsOn: Object.keys(groups).length > 0, Groups: groups } : last);
           // The server sees by itself what is different.
-          await ask('PUT', `Logins/${current.Id}/Choice`, {
+          await ask('PUT', 'Logins/' + current.Id + '/Choice', {
             Groups: channels,
             Changes: choice.Changes,
             Films: titles(kinds[1], choice.Films, films),
