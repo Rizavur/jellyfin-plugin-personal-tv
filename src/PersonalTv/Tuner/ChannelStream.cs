@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 using PersonalTv.Logins;
 using PersonalTv.Xtream;
@@ -24,8 +26,11 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     /// <summary>How long a channel may take until the first picture arrives.</summary>
     private static readonly TimeSpan _patience = TimeSpan.FromSeconds(25);
 
-    /// <summary>How long it may take after that to see what is in it. Jellyfin needs longer to find out by itself.</summary>
-    private static readonly TimeSpan _curiosity = TimeSpan.FromSeconds(4);
+    /// <summary>How long it may take after that to see what is in it. After this, what is known so far has to do.</summary>
+    private static readonly TimeSpan _curiosity = TimeSpan.FromSeconds(1);
+
+    /// <summary>What it does not know after that, Jellyfin has to find out, which takes longer than this.</summary>
+    private static readonly TimeSpan _moreCuriosity = TimeSpan.FromSeconds(3);
 
     /// <summary>A connection on which nothing comes for this long is dead.</summary>
     private static readonly TimeSpan _silence = TimeSpan.FromSeconds(15);
@@ -102,6 +107,8 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     /// <summary>Gets for how long nobody has been watching. Nothing while somebody is.</summary>
     public TimeSpan? Unwatched => _buffer.Unread;
 
+    private IReadOnlyList<MediaStream>? Remembered => _memory.Of(MediaSource.Id, _facts.PictureKind);
+
     /// <inheritdoc />
     public async Task Open(CancellationToken openCancellationToken)
     {
@@ -111,6 +118,11 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
         {
             await firstPicture.Task.WaitAsync(_patience, openCancellationToken).ConfigureAwait(false);
             await Task.WhenAny(_known.Task, Task.Delay(_curiosity, openCancellationToken)).ConfigureAwait(false);
+            if (!_known.Task.IsCompleted && Remembered is null && _facts.SoFar is null)
+            {
+                await Task.WhenAny(_known.Task, Task.Delay(_moreCuriosity, openCancellationToken)).ConfigureAwait(false);
+            }
+
             openCancellationToken.ThrowIfCancellationRequested();
         }
         catch
@@ -120,7 +132,7 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
         }
 
         // Otherwise Jellyfin waits, and looks by itself.
-        if (_known.Task.IsCompletedSuccessfully && (_facts.Streams ?? _memory.Of(MediaSource.Id, _facts.PictureKind)) is { } streams)
+        if ((_facts.Streams ?? Remembered ?? _facts.SoFar) is { } streams)
         {
             MediaSource.MediaStreams = streams;
             MediaSource.SupportsProbing = false;
@@ -131,9 +143,10 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     public async Task Close()
     {
         EnableStreamSharing = false;
-        if (_known.Task.IsCompletedSuccessfully && _facts.IsStrange && MediaSource.SupportsProbing)
+        // Also what came too late this time.
+        if (_facts.Streams is not null || MediaSource.SupportsProbing)
         {
-            _memory.Keep(MediaSource.Id, _facts.PictureKind, MediaSource.MediaStreams);
+            _memory.Keep(MediaSource.Id, _facts.PictureKind, _facts.Streams ?? MediaSource.MediaStreams);
         }
 
         await _closing.CancelAsync().ConfigureAwait(false);

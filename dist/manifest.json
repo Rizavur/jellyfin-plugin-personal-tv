@@ -8,6 +8,14 @@
     "category": "LiveTV",
     "versions": [
       {
+        "version": "0.3.2.0",
+        "changelog": "Channels in HEVC, such as most in 4K, and channels that rarely send a whole picture start several seconds sooner.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/Rizavur/jellyfin-plugin-personal-tv/main/dist/personal-tv_0.3.2.0.zip",
+        "checksum": "6b373100f9eab88a2a286054e3a96be5",
+        "timestamp": "2026-12-26T09:29:13Z"
+      },
+      {
         "version": "0.3.1.0",
         "changelog": "Channels start several seconds sooner. A channel that was left open without a viewer makes room for the next one.",
         "targetAbi": "12.4.0.0",

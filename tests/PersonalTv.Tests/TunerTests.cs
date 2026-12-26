@@ -228,28 +228,68 @@ public sealed class TunerTests
         await live.Close();
     }
 
+    /// <summary>Some channels send a whole picture only every ten seconds, and without one nobody knows its size.</summary>
+    [Fact]
+    public async Task DoesNotWaitForTheFirstWholePicture()
+    {
+        await using var provider = await PretendProvider.Start();
+        var whole = await File.ReadAllBytesAsync("channels/aac.ts");
+        provider.Video = Replaced(whole, [0, 0, 1, 0x67], [0, 0, 1, 0x6C]);
+        using var house = new House("Mia");
+        var login = await house.Keeper.Save(provider.Login(), default);
+        var channel = ProviderTuner.IdOf(login.Id, 11);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var first = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0.9, 2.5);
+        Assert.False(first.MediaSource.SupportsProbing);
+        Assert.Equal(["h264", "aac"], first.MediaSource.MediaStreams.Select(stream => stream.Codec));
+        Assert.Null(first.MediaSource.MediaStreams[0].Width);
+
+        // It comes after all, and is known the next time.
+        provider.Video = whole;
+        await Task.Delay(1000);
+        await first.Close();
+        provider.Video = Replaced(whole, [0, 0, 1, 0x67], [0, 0, 1, 0x6C]);
+        clock.Restart();
+        using var second = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
+        Assert.Equal(320, second.MediaSource.MediaStreams[0].Width);
+        await second.Close();
+    }
+
+    private static byte[] Replaced(byte[] video, byte[] old, byte[] now)
+    {
+        var copy = video.ToArray();
+        for (var at = 0; copy.AsSpan(at).IndexOf(old) is var next and >= 0; at += next + 1)
+        {
+            now.CopyTo(copy, at + next);
+        }
+
+        return copy;
+    }
+
     [Fact]
     public async Task RemembersWhatJellyfinHadToFindOut()
     {
         await using var provider = await PretendProvider.Start();
-        provider.Video = await File.ReadAllBytesAsync("channels/hevc.ts");
+        provider.Video = await File.ReadAllBytesAsync("channels/mpeg2.ts");
         using var house = new House("Mia");
         var login = await house.Keeper.Save(provider.Login(), default);
         var channel = ProviderTuner.IdOf(login.Id, 11);
 
         using var first = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
         Assert.True(first.MediaSource.SupportsProbing);
-        first.MediaSource.MediaStreams = [new MediaStream { Type = MediaStreamType.Video, Codec = "hevc", Index = -1 }];
+        first.MediaSource.MediaStreams = [new MediaStream { Type = MediaStreamType.Video, Codec = "mpeg2video", Index = -1 }];
         await first.Close();
         using var second = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
         await second.Close();
         // It shows something else now, so what was known about it is of no use.
-        provider.Video = await File.ReadAllBytesAsync("channels/mpeg2.ts");
+        provider.Video = Replaced(provider.Video, [0x02, 0xE1, 0x00], [0x10, 0xE1, 0x00]);
         using var third = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
         await third.Close();
 
         Assert.False(second.MediaSource.SupportsProbing);
-        Assert.Equal("hevc", second.MediaSource.MediaStreams[0].Codec);
+        Assert.Equal("mpeg2video", second.MediaSource.MediaStreams[0].Codec);
         Assert.True(third.MediaSource.SupportsProbing);
     }
 

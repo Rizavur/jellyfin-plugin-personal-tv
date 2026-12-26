@@ -10,12 +10,12 @@ namespace PersonalTv.Tuner;
 /// program that looks for some more, every time that somebody begins to watch.
 /// </summary>
 /// <remarks>
-/// It knows H.264 with the usual sounds, which is nearly everything on television. For anything else, Jellyfin looks by
-/// itself as before.
+/// It knows H.264 and H.265 with the usual sounds, which is nearly everything on television. For anything else, Jellyfin
+/// looks by itself as before.
 /// </remarks>
 internal sealed class ChannelFacts
 {
-    /// <summary>What an H.264 picture is like stands at its beginning, if it does at all.</summary>
+    /// <summary>What a picture is like stands at its beginning, if it does at all.</summary>
     private const int Beginning = 4 * 1024;
 
     /// <summary>More than enough for several frames of sound.</summary>
@@ -24,6 +24,12 @@ internal sealed class ChannelFacts
     /// <summary>A channel says several times in a second what is in it. If it does not, it is none.</summary>
     private const int MostWithoutMap = 1024 * 1024;
 
+    /// <summary>What a channel in HD needs, until its size is known.</summary>
+    private const int UsualBits = 8_000_000;
+
+    private const int Avc = 0x1B;
+    private const int Hevc = 0x24;
+
     private readonly List<byte> _waiting = [];
     private readonly Dictionary<int, List<byte>> _parts = [];
     private int _seen;
@@ -31,11 +37,23 @@ internal sealed class ChannelFacts
     private int _picture = -1;
     private int _sound = -1;
     private SoundFacts.Kind _soundKind;
+    private string? _soundName;
+    private volatile bool _hasNames;
     private MediaStream? _pictureFacts;
     private MediaStream? _soundFacts;
 
     /// <summary>Gets the picture and the sound, or null as long as they are not known.</summary>
     public IReadOnlyList<MediaStream>? Streams { get; private set; }
+
+    /// <summary>
+    /// Gets what is known so far, or null if that is nothing. The names are there at once, but some channels say only
+    /// every few seconds what their picture is like.
+    /// </summary>
+    public IReadOnlyList<MediaStream>? SoFar => Streams ?? (!_hasNames || IsStrange ? null :
+    [
+        _pictureFacts ?? new() { Type = MediaStreamType.Video, Index = -1, Codec = PictureKind == Hevc ? "hevc" : "h264", BitRate = UsualBits },
+        _soundFacts ?? new() { Type = MediaStreamType.Audio, Index = -1, Codec = _soundName },
+    ]);
 
     /// <summary>Gets a value indicating whether there is something in it that this cannot read.</summary>
     public bool IsStrange { get; private set; }
@@ -96,7 +114,8 @@ internal sealed class ChannelFacts
         }
         else if (place == _picture && _pictureFacts is null)
         {
-            _pictureFacts = PictureFacts.Read(Gather(place, isStart, content));
+            var picture = Gather(place, isStart, content);
+            _pictureFacts = PictureKind == Hevc ? HevcFacts.Read(picture) : PictureFacts.Read(picture);
             Finish();
         }
         else if (place == _sound && _soundFacts is null)
@@ -192,7 +211,7 @@ internal sealed class ChannelFacts
         {
             var (kind, place) = (map[at], ((map[at + 1] & 0x1F) << 8) | map[at + 2]);
             var end = at + 5 + (((map[at + 3] & 0x0F) << 8) | map[at + 4]);
-            if (PictureKind < 0 && kind is 0x01 or 0x02 or 0x10 or 0x1B or 0x24 or 0x42 or 0xD1 or 0xEA)
+            if (PictureKind < 0 && kind is 0x01 or 0x02 or 0x10 or Avc or Hevc or 0x42 or 0xD1 or 0xEA)
             {
                 PictureKind = kind;
             }
@@ -200,21 +219,21 @@ internal sealed class ChannelFacts
             var more = map.AsSpan(at + 5, Math.Max(0, Math.Min(end, map.Length) - at - 5));
             switch (kind)
             {
-                case 0x1B when _picture < 0:
+                case Avc or Hevc when _picture < 0:
                     _picture = place;
                     break;
-                case 0x01 or 0x02 or 0x10 or 0x24 or 0x42 or 0xD1 or 0xEA when _picture < 0:
+                case 0x01 or 0x02 or 0x10 or 0x42 or 0xD1 or 0xEA when _picture < 0:
                     IsStrange = true;
                     break;
                 case 0x0F when _sound < 0:
-                    (_sound, _soundKind) = (place, SoundFacts.Kind.Aac);
+                    (_sound, _soundKind, _soundName) = (place, SoundFacts.Kind.Aac, "aac");
                     break;
                 case 0x03 or 0x04 when _sound < 0:
-                    (_sound, _soundKind) = (place, SoundFacts.Kind.Mpeg);
+                    (_sound, _soundKind, _soundName) = (place, SoundFacts.Kind.Mpeg, "mp2");
                     break;
                 case 0x81 or 0x87 when _sound < 0:
                 case 0x06 when _sound < 0 && (Has(more, 0x6A) || Has(more, 0x7A)):
-                    (_sound, _soundKind) = (place, SoundFacts.Kind.Dolby);
+                    (_sound, _soundKind, _soundName) = (place, SoundFacts.Kind.Dolby, kind == 0x87 || Has(more, 0x7A) ? "eac3" : "ac3");
                     break;
                 case 0x11 or 0x1C or 0x82 or 0x83 or 0x85 when _sound < 0:
                     IsStrange = true;
@@ -226,6 +245,7 @@ internal sealed class ChannelFacts
 
         // Radio, or something that hides behind a kind of its own.
         IsStrange |= _picture < 0 || _sound < 0;
+        _hasNames = !IsStrange;
     }
 
     private static bool Has(ReadOnlySpan<byte> notes, byte kind)

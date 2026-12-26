@@ -18,25 +18,36 @@ internal static class PictureFacts
     /// <summary>Finds the set in the first moments of a picture.</summary>
     /// <param name="bytes">The picture, which begins anywhere.</param>
     /// <returns>What it says, or null if it is not there or not whole.</returns>
-    public static MediaStream? Read(ReadOnlySpan<byte> bytes)
+    public static MediaStream? Read(ReadOnlySpan<byte> bytes) =>
+        Part(bytes, first => (first & 0x1F) == 7) is { } set ? ReadSet(set) : null;
+
+    /// <summary>Finds one part of a picture.</summary>
+    /// <param name="bytes">The picture.</param>
+    /// <param name="isIt">Tells by the first byte of a part whether it is the one.</param>
+    /// <returns>What comes after that byte, or null if the part is not there or not whole.</returns>
+    public static byte[]? Part(ReadOnlySpan<byte> bytes, Func<byte, bool> isIt)
     {
         for (var at = 0; at + 4 < bytes.Length; at++)
         {
-            if (bytes[at] == 0 && bytes[at + 1] == 0 && bytes[at + 2] == 1 && (bytes[at + 3] & 0x1F) == 7)
+            if (bytes[at] == 0 && bytes[at + 1] == 0 && bytes[at + 2] == 1 && isIt(bytes[at + 3]))
             {
                 var rest = bytes[(at + 4)..];
                 var end = rest.IndexOf((ReadOnlySpan<byte>)[0, 0, 1]);
                 // Without an end, some of it may still be on its way.
-                return end < 0 ? null : ReadSet(rest[..end]);
+                return end < 0 ? null : WithoutGuards(rest[..end]);
             }
         }
 
         return null;
     }
 
+    /// <summary>What Jellyfin calls the way in which the dots are stored.</summary>
+    public static string? FormatOf(int colours, int depth) =>
+        colours != 1 ? null : depth == 8 ? "yuv420p" : $"yuv420p{depth.ToString(CultureInfo.InvariantCulture)}le";
+
     private static MediaStream? ReadSet(ReadOnlySpan<byte> written)
     {
-        var bits = new BitReader(WithoutGuards(written));
+        var bits = new BitReader(written);
         var profile = bits.Bits(8);
         var limits = bits.Bits(8);
         var level = bits.Bits(8);
@@ -95,7 +106,7 @@ internal static class PictureFacts
                 AspectRatio = ShapeOf((long)across * shape.Width, (long)down * shape.Height),
                 IsAnamorphic = shape.Width != shape.Height,
                 BitDepth = depth,
-                PixelFormat = colours == 1 ? (depth == 8 ? "yuv420p" : $"yuv420p{depth.ToString(CultureInfo.InvariantCulture)}le") : null,
+                PixelFormat = FormatOf(colours, depth),
                 RefFrames = kept,
                 IsInterlaced = !isWhole,
                 AverageFrameRate = rate,
@@ -106,7 +117,7 @@ internal static class PictureFacts
     }
 
     /// <summary>Television does not say it. Jellyfin guesses the same, but too late to count it to the whole.</summary>
-    private static int UsualBits(int width) => width switch
+    public static int UsualBits(int width) => width switch
     {
         >= 3000 => 30_000_000,
         >= 1900 => 20_000_000,
@@ -117,14 +128,7 @@ internal static class PictureFacts
     /// <summary>What comes after the picture's size: its shape, its colours and how many there are in a second.</summary>
     private static ((int Width, int Height) Shape, float? Rate) ReadShow(ref BitReader bits)
     {
-        var shape = (Width: 1, Height: 1);
-        if (bits.Flag())
-        {
-            var number = bits.Bits(8);
-            shape = number == 255 ? (bits.Bits(16), bits.Bits(16)) : number < _shapes.Length ? _shapes[number] : shape;
-            shape = shape.Width > 0 && shape.Height > 0 ? shape : (1, 1);
-        }
-
+        var shape = ReadShape(ref bits);
         if (bits.Flag())
         {
             bits.Skip(1);
@@ -154,6 +158,19 @@ internal static class PictureFacts
         var (units, clock) = ((uint)bits.Bits(32), (uint)bits.Bits(32));
         var rate = units == 0 ? 0 : clock / (2.0 * units);
         return (shape, rate is > 1 and < 200 ? (float)rate : null);
+    }
+
+    /// <summary>The shape of one dot. Both kinds of picture write it the same way.</summary>
+    public static (int Width, int Height) ReadShape(ref BitReader bits)
+    {
+        if (!bits.Flag())
+        {
+            return (1, 1);
+        }
+
+        var number = bits.Bits(8);
+        var shape = number == 255 ? (bits.Bits(16), bits.Bits(16)) : number < _shapes.Length ? _shapes[number] : (1, 1);
+        return shape.Item1 > 0 && shape.Item2 > 0 ? shape : (1, 1);
     }
 
     private static void SkipLists(ref BitReader bits, int count)
@@ -219,7 +236,8 @@ internal static class PictureFacts
         _ => null,
     };
 
-    private static string ShapeOf(long width, long height)
+    /// <summary>Two numbers as people say them, such as 16:9.</summary>
+    public static string ShapeOf(long width, long height)
     {
         var (large, small) = (width, height);
         while (small != 0)
