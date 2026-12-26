@@ -44,6 +44,9 @@ public sealed partial class ProviderTuner(
     /// <summary>How long to wait for a connection that somebody else is about to give back.</summary>
     private static readonly TimeSpan _patience = TimeSpan.FromSeconds(10);
 
+    /// <summary>Whoever opened a channel begins to read well before this. Longer without a viewer, and it is forgotten.</summary>
+    private static readonly TimeSpan _briefly = TimeSpan.FromSeconds(5);
+
     private readonly ChannelMemory _memory = new();
     private volatile Kept? _kept;
 
@@ -120,11 +123,7 @@ public sealed partial class ProviderTuner(
         // This is how Jellyfin learns that it has to ask the next tuner.
         var (whose, stream) = Meaning(channelId) ?? throw new FileNotFoundException();
         var login = logins.Find(whose) ?? throw new FileNotFoundException();
-        var tuner = whose.ToString("N", CultureInfo.InvariantCulture);
-        if (login.Connections > 0 && currentLiveStreams.Count(open => open.TunerHostId == tuner && open.EnableStreamSharing) >= login.Connections)
-        {
-            throw new LiveTvConflictException("Everything that this login allows at the same time is in use.");
-        }
+        await MakeRoom(login, currentLiveStreams, cancellationToken).ConfigureAwait(false);
 
         // A film gives its connection back after each piece, so this is not for long.
         var line = await lines.Take(login, _patience, cancellationToken).ConfigureAwait(false)
@@ -137,6 +136,38 @@ public sealed partial class ProviderTuner(
     /// <inheritdoc />
     public Task<List<TunerHostInfo>> DiscoverDevices(int discoveryDurationMs, CancellationToken cancellationToken) =>
         Task.FromResult<List<TunerHostInfo>>([]);
+
+    /// <summary>
+    /// If somebody changes the channel while the last one still opens, or an app crashes, nobody closes that channel. It
+    /// must not keep others from watching.
+    /// </summary>
+    private static async Task MakeRoom(TvLogin login, IList<ILiveStream> live, CancellationToken cancellationToken)
+    {
+        var tuner = login.Id.ToString("N", CultureInfo.InvariantCulture);
+        while (login.Connections > 0)
+        {
+            var open = live.Where(channel => channel.TunerHostId == tuner && channel.EnableStreamSharing).ToList();
+            if (open.Count < login.Connections)
+            {
+                return;
+            }
+
+            var forgotten = open.OfType<ChannelStream>().MaxBy(channel => channel.Unwatched);
+            if (forgotten?.Unwatched is not { } since)
+            {
+                throw new LiveTvConflictException("Everything that this login allows at the same time is in use.");
+            }
+
+            if (since >= _briefly)
+            {
+                await forgotten.Close().ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
 
     private static ChannelInfo Info(TvLogin login, XtreamChannel channel, string? group)
     {

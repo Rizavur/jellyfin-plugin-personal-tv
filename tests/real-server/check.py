@@ -365,12 +365,15 @@ def check_watching(house: House, mia: Person, ben: Person):
     way = f"/Videos/{mine}/stream.ts?static=true&mediaSourceId={source['Id']}&liveStreamId={source['LiveStreamId']}"
     with mia.open("GET", way) as video:
         packets = video.read(188 * 500)
-    check("the video arrives", all(packets[at] == 0x47 for at in range(0, len(packets), 188)))
-    check("a second channel is one too many", mia.play(mia.channels()["A Kids"]["Id"]) is None)
-    again, other = mia.play(mine), ben.play(theirs)
-    check("the same channel twice is one connection", bool(again) and house.watching("A") == 1, house.watching("A"))
-    check("two people watch at the same time", bool(other) and house.watching("B") == 1)
-    for person, opened in ((mia, source), (mia, again), (ben, other)):
+        check("the video arrives", all(packets[at] == 0x47 for at in range(0, len(packets), 188)))
+        check("a second channel is one too many", mia.play(mia.channels()["A Kids"]["Id"]) is None)
+        again, other = mia.play(mine), ben.play(theirs)
+        check("the same channel twice is one connection", bool(again) and house.watching("A") == 1, house.watching("A"))
+        check("two people watch at the same time", bool(other) and house.watching("B") == 1)
+    # Nobody told the server that the first channel is over.
+    kids = mia.play(mia.channels()["A Kids"]["Id"])
+    check("a channel without a viewer makes room", bool(kids) and wait(lambda: house.watching("A") == 1, 3), house.watching("A"))
+    for person, opened in ((mia, source), (mia, again), (mia, kids), (ben, other)):
         person.stop(opened)
     check("the connections are given back", wait(lambda: house.watching("A") + house.watching("B") == 0, 10))
 

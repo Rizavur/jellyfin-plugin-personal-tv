@@ -2,8 +2,8 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.3.0</Version>
-    <PackageReleaseNotes>Channels start several seconds sooner. A channel that nobody watches any more is closed after a minute, so the next one can start.</PackageReleaseNotes>
+    <Version>0.3.1</Version>
+    <PackageReleaseNotes>Channels start several seconds sooner. A channel that was left open without a viewer makes room for the next one.</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 

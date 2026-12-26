@@ -58,14 +58,14 @@ internal sealed class LiveBuffer
         }
     }
 
-    /// <summary>Gets for how long nobody has been reading. Zero while somebody is, even if they are paused.</summary>
-    public TimeSpan Unread
+    /// <summary>Gets for how long nobody has been reading. Nothing while somebody is, even if they are paused.</summary>
+    public TimeSpan? Unread
     {
         get
         {
             lock (_turn)
             {
-                return _readers > 0 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Environment.TickCount64 - _lastReader);
+                return _readers > 0 ? null : TimeSpan.FromMilliseconds(Environment.TickCount64 - _lastReader);
             }
         }
     }

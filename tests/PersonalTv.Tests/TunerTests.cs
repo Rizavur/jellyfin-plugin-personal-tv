@@ -124,9 +124,17 @@ public sealed class TunerTests
             open.Add(await house.Tuner.GetChannelStream(ProviderTuner.IdOf(login.Id, 11), string.Empty, open, default));
         }
 
+        var viewers = open.ConvertAll(live => ((IDirectStreamProvider)live).GetStream());
         await Assert.ThrowsAsync<LiveTvConflictException>(() => house.Tuner.GetChannelStream(ProviderTuner.IdOf(login.Id, 12), string.Empty, open, default));
         // Somebody else's login has connections of its own.
         open.Add(await house.Tuner.GetChannelStream(ProviderTuner.IdOf(other.Id, 12), string.Empty, open, default));
+
+        // One stops watching, but Jellyfin never hears of it.
+        await viewers[0].DisposeAsync();
+        open.Add(await house.Tuner.GetChannelStream(ProviderTuner.IdOf(login.Id, 12), string.Empty, open, default));
+        Assert.False(open[0].EnableStreamSharing);
+        Assert.True(open[^1].EnableStreamSharing);
+        Assert.All(open[1..^1], live => Assert.True(live.EnableStreamSharing));
 
         foreach (var live in open)
         {

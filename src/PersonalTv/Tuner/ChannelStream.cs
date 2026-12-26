@@ -99,6 +99,9 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     /// <inheritdoc />
     public string UniqueId { get; } = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
 
+    /// <summary>Gets for how long nobody has been watching. Nothing while somebody is.</summary>
+    public TimeSpan? Unwatched => _buffer.Unread;
+
     /// <inheritdoc />
     public async Task Open(CancellationToken openCancellationToken)
     {

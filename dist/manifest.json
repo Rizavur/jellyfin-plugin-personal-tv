@@ -8,6 +8,14 @@
     "category": "LiveTV",
     "versions": [
       {
+        "version": "0.3.1.0",
+        "changelog": "Channels start several seconds sooner. A channel that was left open without a viewer makes room for the next one.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/Rizavur/jellyfin-plugin-personal-tv/main/dist/personal-tv_0.3.1.0.zip",
+        "checksum": "62ead2e6dcabe86640892ad9a5ac1ba7",
+        "timestamp": "2026-12-26T08:38:31Z"
+      },
+      {
         "version": "0.3.0.0",
         "changelog": "Channels start several seconds sooner. A channel that nobody watches any more is closed after a minute, so the next one can start.",
         "targetAbi": "12.4.0.0",
