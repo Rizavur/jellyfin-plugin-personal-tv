@@ -11,6 +11,7 @@ using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Model.Globalization;
 using Microsoft.Extensions.Logging.Abstractions;
 using PersonalTv.Access;
+using PersonalTv.Library;
 using PersonalTv.Logins;
 using PersonalTv.Tuner;
 using Xunit;
@@ -224,16 +225,55 @@ public sealed class AccessTests
         Assert.Equal(["News"], foreign.Tags);
 
         static LiveTvProgram Programme(LiveTvChannel channel) => new() { Id = Guid.NewGuid(), ChannelId = channel.Id, Tags = ["News"] };
+    }
 
-        static async Task Until(Func<bool> isSo)
-        {
-            for (var tries = 0; tries < 200 && !isSo(); tries++)
+    /// <summary>On a busy server, Jellyfin can write a title down before it knows that its library is hidden.</summary>
+    [Fact]
+    public async Task HidesTitlesThatJellyfinForgotToHide()
+    {
+        var (mine, folder) = (Guid.NewGuid(), Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        var places = new ShelfPlaces(folder);
+        Directory.CreateDirectory(places.Of(mine, Xtream.TitleKind.Film));
+        Movie Film(string path) => new() { Id = Guid.NewGuid(), Path = path, Tags = ["Comedy"] };
+        var left = Film(Path.Combine(places.Of(mine, Xtream.TitleKind.Film), "Left", "Left.strm"));
+        var late = Film(Path.Combine(places.Of(mine, Xtream.TitleKind.Film), "Late", "Late.strm"));
+        var other = Film("/films/Other.mkv");
+        var asked = new ConcurrentQueue<Guid>();
+        var failures = 0;
+        var (library, settings) = Pretend<ILibraryManager>.New();
+        settings
+            .On("FindByPath", _ => new Folder { Id = Guid.NewGuid() })
+            .On("GetItemList", question =>
             {
-                await Task.Delay(20);
-            }
+                var query = (InternalItemsQuery)question[0]!;
+                Array.ForEach(query.ItemIds, asked.Enqueue);
+                var found = query.ItemIds.Length == 0 ? [left] : new[] { left, late, other }.Where(film => query.ItemIds.Contains(film.Id));
+                return found.Where(film => !query.ExcludeInheritedTags.Intersect(film.Tags).Any()).ToList<BaseItem>();
+            })
+            .On("UpdateItemsAsync", _ => failures++ == 1 ? throw new InvalidOperationException("The database is busy") : Task.CompletedTask);
+        using var guard = new TitleGuard(library, places, new Hurry(), NullLogger<TitleGuard>.Instance);
 
-            Assert.True(isSo());
+        await guard.StartAsync(default);
+        await Until(() => left.Tags.Length == 2);
+        settings.Raise("ItemAdded", new ItemChangeEventArgs { Item = late });
+        settings.Raise("ItemAdded", new ItemChangeEventArgs { Item = other });
+        await Until(() => late.Tags.Length == 2);
+        await guard.StopAsync(default);
+        Directory.Delete(folder, recursive: true);
+
+        Assert.Equal(["Comedy", AccessTags.Of(mine)], late.Tags);
+        Assert.Equal(["Comedy"], other.Tags);
+        Assert.DoesNotContain(other.Id, asked);
+    }
+
+    private static async Task Until(Func<bool> isSo)
+    {
+        for (var tries = 0; tries < 200 && !isSo(); tries++)
+        {
+            await Task.Delay(20);
         }
+
+        Assert.True(isSo());
     }
 
     [Theory]

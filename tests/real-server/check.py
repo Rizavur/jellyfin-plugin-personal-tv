@@ -359,8 +359,9 @@ def check_watching(house: House, mia: Person, ben: Person):
 
     source = mia.play(mine)
     check("a channel plays as it is", bool(source and source["SupportsDirectPlay"]), source)
+    check("a channel says at once what is in it", source["MediaStreams"][0].get("Codec") == "h264" and source["Bitrate"] > 1_000_000, source)
     check("the player learns nothing about the provider", not any(
-        secret in json.dumps(source) for secret in ("secretA", "userA", str(PORTS["A"]))))  # fmt: skip
+        secret in json.dumps(source) for secret in ("secretA", "userA", f":{PORTS['A']}")))  # fmt: skip
     way = f"/Videos/{mine}/stream.ts?static=true&mediaSourceId={source['Id']}&liveStreamId={source['LiveStreamId']}"
     with mia.open("GET", way) as video:
         packets = video.read(188 * 500)

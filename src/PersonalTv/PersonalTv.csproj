@@ -2,8 +2,8 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.2.1</Version>
-    <PackageReleaseNotes>The settings page works in Jellyfin. Adding a login failed there before.</PackageReleaseNotes>
+    <Version>0.3.0</Version>
+    <PackageReleaseNotes>Channels start several seconds sooner. A channel that nobody watches any more is closed after a minute, so the next one can start.</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 

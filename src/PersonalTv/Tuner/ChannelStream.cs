@@ -24,15 +24,27 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     /// <summary>How long a channel may take until the first picture arrives.</summary>
     private static readonly TimeSpan _patience = TimeSpan.FromSeconds(25);
 
+    /// <summary>How long it may take after that to see what is in it. Jellyfin needs longer to find out by itself.</summary>
+    private static readonly TimeSpan _curiosity = TimeSpan.FromSeconds(4);
+
     /// <summary>A connection on which nothing comes for this long is dead.</summary>
     private static readonly TimeSpan _silence = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// An app that crashed or lost the network never says that it is done. Jellyfin notices after five minutes, and until
+    /// then nobody could watch another channel with a login that allows only one.
+    /// </summary>
+    private readonly TimeSpan _loneliness;
 
     private readonly XtreamClient _client;
     private readonly TvLogin _login;
     private readonly int _stream;
     private readonly IDisposable _line;
+    private readonly ChannelMemory _memory;
     private readonly ILogger _logger;
     private readonly LiveBuffer _buffer = new();
+    private readonly ChannelFacts _facts = new();
+    private readonly TaskCompletionSource _known = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _closing = new();
     private Task _pump = Task.CompletedTask;
 
@@ -43,9 +55,22 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     /// <param name="line">The connection it may use. Given back when the channel is closed.</param>
     /// <param name="source">What Jellyfin's player is told. Its path is set here.</param>
     /// <param name="server">How this server is reached from itself.</param>
+    /// <param name="memory">What Jellyfin found out about channels before.</param>
     /// <param name="logger">Where to write what happens.</param>
-    public ChannelStream(XtreamClient client, TvLogin login, int stream, IDisposable line, MediaSourceInfo source, string server, ILogger logger)
+    /// <param name="loneliness">How long to go on without a viewer. A minute if it is not said.</param>
+    public ChannelStream(
+        XtreamClient client,
+        TvLogin login,
+        int stream,
+        IDisposable line,
+        MediaSourceInfo source,
+        string server,
+        ChannelMemory memory,
+        ILogger logger,
+        TimeSpan? loneliness = null)
     {
+        _loneliness = loneliness ?? TimeSpan.FromMinutes(1);
+        _memory = memory;
         _client = client;
         _login = login;
         _stream = stream;
@@ -82,11 +107,20 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
         try
         {
             await firstPicture.Task.WaitAsync(_patience, openCancellationToken).ConfigureAwait(false);
+            await Task.WhenAny(_known.Task, Task.Delay(_curiosity, openCancellationToken)).ConfigureAwait(false);
+            openCancellationToken.ThrowIfCancellationRequested();
         }
         catch
         {
             await Close().ConfigureAwait(false);
             throw;
+        }
+
+        // Otherwise Jellyfin waits, and looks by itself.
+        if (_known.Task.IsCompletedSuccessfully && (_facts.Streams ?? _memory.Of(MediaSource.Id, _facts.PictureKind)) is { } streams)
+        {
+            MediaSource.MediaStreams = streams;
+            MediaSource.SupportsProbing = false;
         }
     }
 
@@ -94,6 +128,11 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
     public async Task Close()
     {
         EnableStreamSharing = false;
+        if (_known.Task.IsCompletedSuccessfully && _facts.IsStrange && MediaSource.SupportsProbing)
+        {
+            _memory.Keep(MediaSource.Id, _facts.PictureKind, MediaSource.MediaStreams);
+        }
+
         await _closing.CancelAsync().ConfigureAwait(false);
         // Until this is over, the provider still counts the connection.
         await _pump.ConfigureAwait(false);
@@ -137,6 +176,7 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
                 // Before the first picture, somebody is waiting and should hear about it at once.
                 if (!firstPicture.Task.IsCompleted)
                 {
+                    LogRefused(_login, _stream, (problem as XtreamException)?.Status, problem.GetBaseException().GetType().Name);
                     firstPicture.TrySetException(problem);
                     return;
                 }
@@ -161,6 +201,7 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
         finally
         {
             EnableStreamSharing = false;
+            _known.TrySetResult();
             _buffer.End();
             _line.Dispose();
         }
@@ -191,11 +232,32 @@ internal sealed partial class ChannelStream : ILiveStream, IDirectStreamProvider
                     return;
                 }
 
+                if (_buffer.Unread > _loneliness)
+                {
+                    LogLonely(_login, _stream);
+                    await _closing.CancelAsync().ConfigureAwait(false);
+                    closing.ThrowIfCancellationRequested();
+                }
+
                 _buffer.Write(bytes.AsSpan(0, count));
                 firstPicture.TrySetResult();
+                if (!_known.Task.IsCompleted)
+                {
+                    _facts.Add(bytes.AsSpan(0, count));
+                    if (_facts.Streams is not null || _facts.IsStrange)
+                    {
+                        _known.TrySetResult();
+                    }
+                }
             }
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Login}: channel {Stream} does not start. The provider answered {Status} ({Problem})")]
+    private partial void LogRefused(TvLogin login, int stream, int? status, string problem);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Login}: nobody watches channel {Stream} any more, so it is closed")]
+    private partial void LogLonely(TvLogin login, int stream);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Login}: channel {Stream} was interrupted, connecting again")]
     private partial void LogInterrupted(TvLogin login, int stream);

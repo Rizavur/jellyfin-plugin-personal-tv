@@ -17,6 +17,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- A second and a half of a test picture and a tone each, made with ffmpeg. -->
+    <None Include="channels/*.ts" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/PersonalTv/PersonalTv.csproj" />
   </ItemGroup>
 

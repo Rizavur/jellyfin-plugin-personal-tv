@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,23 +19,32 @@ internal sealed class LiveBuffer
 {
     /// <summary>Everything in a transport stream comes in packets of this size, which begin with <see cref="Sync"/>.</summary>
     internal const int Packet = 188;
-    private const byte Sync = 0x47;
+    internal const byte Sync = 0x47;
 
     private readonly byte[] _ring;
     private readonly int _headStart;
+    private readonly Queue<(long Place, long Moment)> _marks = new();
     private readonly object _turn = new();
     private long _written;
+    private int _readers;
+    private long _lastReader = Environment.TickCount64;
     private bool _isOver;
     private TaskCompletionSource _news = NewSignal();
 
     /// <summary>Initializes a new instance of the <see cref="LiveBuffer"/> class.</summary>
     /// <param name="size">How many bytes are kept.</param>
-    /// <param name="headStart">How many of them somebody new gets at once, so that the picture comes quickly.</param>
-    public LiveBuffer(int size = 32 * 1024 * 1024, int headStart = 2 * 1024 * 1024)
+    /// <param name="headStart">How many of them somebody new gets at once at most, see <see cref="HeadStart"/>.</param>
+    public LiveBuffer(int size = 32 * 1024 * 1024, int headStart = 16 * 1024 * 1024)
     {
         _ring = new byte[size];
         _headStart = Math.Min(headStart, size / 2);
     }
+
+    /// <summary>
+    /// Gets or sets how much of the past somebody new gets at once. Players want some seconds in advance, and
+    /// afterwards a channel comes only as fast as it is shown.
+    /// </summary>
+    public TimeSpan HeadStart { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Gets how much came in so far.</summary>
     public long Written
@@ -43,6 +54,18 @@ internal sealed class LiveBuffer
             lock (_turn)
             {
                 return _written;
+            }
+        }
+    }
+
+    /// <summary>Gets for how long nobody has been reading. Zero while somebody is, even if they are paused.</summary>
+    public TimeSpan Unread
+    {
+        get
+        {
+            lock (_turn)
+            {
+                return _readers > 0 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Environment.TickCount64 - _lastReader);
             }
         }
     }
@@ -59,6 +82,7 @@ internal sealed class LiveBuffer
                 bytes = bytes[^_ring.Length..];
             }
 
+            Mark();
             var place = (int)(_written % _ring.Length);
             var first = Math.Min(bytes.Length, _ring.Length - place);
             bytes[..first].CopyTo(_ring.AsSpan(place));
@@ -89,7 +113,40 @@ internal sealed class LiveBuffer
     {
         lock (_turn)
         {
-            return new Reader(this, PacketAtOrAfter(Math.Max(0, _written - _headStart)));
+            Forget();
+            _readers++;
+            var begin = _marks.TryPeek(out var oldest) ? oldest.Place : _written;
+            return new Reader(this, PacketAtOrAfter(Math.Max(begin, _written - _headStart)));
+        }
+    }
+
+    private void Leave()
+    {
+        lock (_turn)
+        {
+            _readers--;
+            _lastReader = Environment.TickCount64;
+        }
+    }
+
+    /// <summary>Remembers when what follows came.</summary>
+    private void Mark()
+    {
+        var now = Environment.TickCount64;
+        if (_marks.Count == 0 || now - _marks.Last().Moment >= 250)
+        {
+            _marks.Enqueue((_written, now));
+        }
+
+        Forget();
+    }
+
+    private void Forget()
+    {
+        // The last one stays, so that a channel that hesitates still has a beginning.
+        while (_marks.Count > 1 && Environment.TickCount64 - _marks.Peek().Moment > HeadStart.TotalMilliseconds)
+        {
+            _marks.Dequeue();
         }
     }
 
@@ -144,6 +201,7 @@ internal sealed class LiveBuffer
     private sealed class Reader(LiveBuffer buffer, long position) : Stream
     {
         private long _position = position;
+        private int _hasLeft;
 
         public override bool CanRead => true;
 
@@ -199,5 +257,15 @@ internal sealed class LiveBuffer
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] source, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (Interlocked.Exchange(ref _hasLeft, 1) == 0)
+            {
+                buffer.Leave();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 }

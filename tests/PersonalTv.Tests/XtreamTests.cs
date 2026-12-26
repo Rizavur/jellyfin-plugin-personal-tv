@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using PersonalTv.Logins;
 using PersonalTv.Xtream;
 using Xunit;
@@ -123,5 +124,52 @@ public sealed class XtreamTests
         Assert.DoesNotContain("secret", problem.ToString());
         Assert.DoesNotContain("somebody", login.ToString());
         Assert.DoesNotContain("secret", login.ToString());
+    }
+
+    /// <summary>.NET does not do this by itself, and many providers send their channels this way.</summary>
+    [Fact]
+    public async Task FollowsFromASafeAddressToAPlainOne()
+    {
+        var asked = new List<string>();
+        using var web = new Answers(question =>
+        {
+            asked.Add($"{question.RequestUri} {question.Headers.Range}");
+            var answer = new HttpResponseMessage(question.RequestUri!.Scheme == "https" ? HttpStatusCode.Found : HttpStatusCode.OK);
+            answer.Headers.Location = question.RequestUri.Scheme == "https" ? new Uri("http://edge.example.com/7") : null;
+            return answer;
+        });
+        using var client = new XtreamClient(web, web);
+        var login = new TvLogin(Guid.NewGuid(), "TV", new Uri("https://example.com/"), "u", "p");
+
+        using var answer = await client.OpenFile(login, ("movie", "1.mkv"), new RangeHeaderValue(0, 9), default);
+
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+        Assert.Equal(["https://example.com/movie/u/p/1.mkv bytes=0-9", "http://edge.example.com/7 bytes=0-9"], asked);
+    }
+
+    [Fact]
+    public async Task DoesNotFollowForever()
+    {
+        var count = 0;
+        using var web = new Answers(_ =>
+        {
+            count++;
+            var answer = new HttpResponseMessage(HttpStatusCode.Found);
+            answer.Headers.Location = new Uri("/again", UriKind.Relative);
+            return answer;
+        });
+        using var client = new XtreamClient(web, web);
+
+        var problem = await Assert.ThrowsAsync<XtreamException>(
+            () => client.OpenChannel(new TvLogin(Guid.NewGuid(), "TV", new Uri("https://example.com/"), "u", "p"), 1, default));
+
+        Assert.Equal(302, problem.Status);
+        Assert.Equal(6, count);
+    }
+
+    private sealed class Answers(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(answer(request));
     }
 }

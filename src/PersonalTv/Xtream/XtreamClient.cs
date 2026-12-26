@@ -20,7 +20,10 @@ namespace PersonalTv.Xtream;
 /// </remarks>
 public sealed class XtreamClient : IDisposable
 {
-    private const string Agent = "PersonalTV/0.2";
+    private const string Agent = "PersonalTV/0.3";
+
+    /// <summary>Providers send on to another of their servers, sometimes more than once.</summary>
+    private const int MostRedirects = 5;
 
     private static readonly TimeSpan _patience = TimeSpan.FromSeconds(30);
 
@@ -256,12 +259,25 @@ public sealed class XtreamClient : IDisposable
         HttpResponseMessage? response = null;
         try
         {
-            using var question = new HttpRequestMessage(HttpMethod.Get, address);
-            question.Headers.Range = part;
             var http = login.Owner is null ? _anywhere : _internet;
-            response = await http.SendAsync(question, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+            for (var redirects = 0; ; redirects++)
+            {
+                using var question = new HttpRequestMessage(HttpMethod.Get, address);
+                question.Headers.Range = part;
+                response = await http.SendAsync(question, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+                // Every other one was followed already. This one leads from https to http, as it is with many providers.
+                if (response.StatusCode is < HttpStatusCode.MultipleChoices or >= HttpStatusCode.BadRequest
+                    || response.Headers.Location is not { } next || redirects == MostRedirects)
+                {
+                    break;
+                }
+
+                address = new Uri(address, next);
+                response.Dispose();
+            }
+
             return response.IsSuccessStatusCode || (part is not null && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
-                ? response : throw new XtreamException(Meaning(response.StatusCode));
+                ? response : throw new XtreamException(Meaning(response.StatusCode)) { Status = (int)response.StatusCode };
         }
         catch (HttpRequestException problem)
         {

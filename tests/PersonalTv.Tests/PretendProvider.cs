@@ -77,6 +77,9 @@ internal sealed class PretendProvider : IAsyncDisposable
     /// <summary>After how many packets a channel hangs up. Null never does.</summary>
     public int? PacketsUntilHangUp { get; set; }
 
+    /// <summary>What a channel shows, over and over. Null for packets with numbers, which show nothing.</summary>
+    public byte[]? Video { get; set; }
+
     public static async Task<PretendProvider> Start()
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -171,6 +174,13 @@ internal sealed class PretendProvider : IAsyncDisposable
         try
         {
             context.Response.ContentType = "video/mp2t";
+            while (Video is { } video)
+            {
+                await context.Response.Body.WriteAsync(video, context.RequestAborted);
+                await context.Response.Body.FlushAsync(context.RequestAborted);
+                await Task.Delay(100, context.RequestAborted);
+            }
+
             for (var number = 0; number != PacketsUntilHangUp; number++)
             {
                 await context.Response.Body.WriteAsync(Packet(number), context.RequestAborted);

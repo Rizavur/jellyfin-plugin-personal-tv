@@ -60,6 +60,7 @@ public sealed class Services : IPluginServiceRegistrator
             services.GetRequiredService<ILibraryManager>(),
             TimeProvider.System,
             services.GetRequiredService<ILogger<GuideTagger>>()));
+        serviceCollection.AddSingleton<TitleGuard>();
         serviceCollection.AddSingleton<ITunerHost, ProviderTuner>();
         serviceCollection.AddSingleton<IListingsProvider, ProviderGuide>();
         serviceCollection.AddSingleton<AccessKeeper>();
@@ -68,6 +69,7 @@ public sealed class Services : IPluginServiceRegistrator
         // In this order, so that everything is hidden before there is something to see.
         serviceCollection.AddHostedService(services => services.GetRequiredService<AccessKeeper>());
         serviceCollection.AddHostedService(services => services.GetRequiredService<GuideTagger>());
+        serviceCollection.AddHostedService(services => services.GetRequiredService<TitleGuard>());
         serviceCollection.AddHostedService(services => services.GetRequiredService<LoginKeeper>());
     }
 }

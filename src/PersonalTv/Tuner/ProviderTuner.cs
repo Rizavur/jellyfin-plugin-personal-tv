@@ -44,6 +44,7 @@ public sealed partial class ProviderTuner(
     /// <summary>How long to wait for a connection that somebody else is about to give back.</summary>
     private static readonly TimeSpan _patience = TimeSpan.FromSeconds(10);
 
+    private readonly ChannelMemory _memory = new();
     private volatile Kept? _kept;
 
     private sealed record Kept(IReadOnlyList<TvLogin> Logins, List<ChannelInfo> Channels);
@@ -120,7 +121,7 @@ public sealed partial class ProviderTuner(
         var (whose, stream) = Meaning(channelId) ?? throw new FileNotFoundException();
         var login = logins.Find(whose) ?? throw new FileNotFoundException();
         var tuner = whose.ToString("N", CultureInfo.InvariantCulture);
-        if (login.Connections > 0 && currentLiveStreams.Count(open => open.TunerHostId == tuner) >= login.Connections)
+        if (login.Connections > 0 && currentLiveStreams.Count(open => open.TunerHostId == tuner && open.EnableStreamSharing) >= login.Connections)
         {
             throw new LiveTvConflictException("Everything that this login allows at the same time is in use.");
         }
@@ -128,7 +129,7 @@ public sealed partial class ProviderTuner(
         // A film gives its connection back after each piece, so this is not for long.
         var line = await lines.Take(login, _patience, cancellationToken).ConfigureAwait(false)
             ?? throw new LiveTvConflictException("Everything that this login allows at the same time is in use.");
-        var live = new ChannelStream(client, login, stream, line, Source(channelId), server.GetApiUrlForLocalAccess(), logger);
+        var live = new ChannelStream(client, login, stream, line, Source(channelId), server.GetApiUrlForLocalAccess(), _memory, logger);
         await live.Open(cancellationToken).ConfigureAwait(false);
         return live;
     }

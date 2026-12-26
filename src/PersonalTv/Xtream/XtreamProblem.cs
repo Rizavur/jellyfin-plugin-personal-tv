@@ -29,4 +29,7 @@ public sealed class XtreamException(XtreamProblem problem, Exception? inner = nu
 {
     /// <summary>Gets why.</summary>
     public XtreamProblem Problem { get; } = problem;
+
+    /// <summary>Gets the number that the provider answered with, if it did.</summary>
+    public int? Status { get; init; }
 }

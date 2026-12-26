@@ -14,6 +14,8 @@ backup of your server first. It is a hobby project, so answers can take a while.
   and a place in the search. An administrator chooses which groups. New titles arrive every night.
 - "Catch-Up TV" is a folder with the programmes that were already on, by channel and day, if the provider keeps them.
 - However many people watch a channel, the provider sees one connection. Nobody but the server learns the password.
+- A channel starts quickly. The plugin sees by itself what is in it, so Jellyfin does not have to wait and look, and
+  whoever begins to watch gets the last seconds at once.
 - Films take a connection only while the next part is read, so one login is often enough for a film and its preview
   pictures. The plugin never opens more connections than the provider allows.
 

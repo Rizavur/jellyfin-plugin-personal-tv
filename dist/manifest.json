@@ -8,6 +8,14 @@
     "category": "LiveTV",
     "versions": [
       {
+        "version": "0.3.0.0",
+        "changelog": "Channels start several seconds sooner. A channel that nobody watches any more is closed after a minute, so the next one can start.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/Rizavur/jellyfin-plugin-personal-tv/main/dist/personal-tv_0.3.0.0.zip",
+        "checksum": "c2f9e52f6389e46861e3a88e3fe58abe",
+        "timestamp": "2026-12-26T08:19:57Z"
+      },
+      {
         "version": "0.2.1.0",
         "changelog": "The settings page works in Jellyfin. Adding a login failed there before.",
         "targetAbi": "12.4.0.0",

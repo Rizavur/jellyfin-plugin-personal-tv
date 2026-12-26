@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging.Abstractions;
 using PersonalTv.Logins;
 using PersonalTv.Tuner;
 using Xunit;
@@ -103,7 +105,8 @@ public sealed class TunerTests
         using var house = new House("Mia");
         var login = await house.Keeper.Save(provider.Login(), default);
 
-        await Assert.ThrowsAsync<Xtream.XtreamException>(() => house.Tuner.GetChannelStream(ProviderTuner.IdOf(login.Id, 99), string.Empty, [], default));
+        var problem = await Assert.ThrowsAsync<Xtream.XtreamException>(() => house.Tuner.GetChannelStream(ProviderTuner.IdOf(login.Id, 99), string.Empty, [], default));
+        Assert.Equal(404, problem.Status);
         await Assert.ThrowsAsync<FileNotFoundException>(() => house.Tuner.GetChannelStream("m3u_1", string.Empty, [], default));
         await Assert.ThrowsAsync<FileNotFoundException>(() => house.Tuner.GetChannelStream(ProviderTuner.IdOf(Guid.NewGuid(), 11), string.Empty, [], default));
     }
@@ -156,6 +159,90 @@ public sealed class TunerTests
 
         Assert.Equal(Enumerable.Range(40, 10), await Numbers(viewer, 10));
         Assert.Equal(0, await viewer.ReadAsync(new byte[10]));
+    }
+
+    /// <summary>An app that crashes does not say goodbye, and the provider may allow only one channel.</summary>
+    [Fact]
+    public async Task GivesTheConnectionBackWhenNobodyWatchesAnyMore()
+    {
+        await using var provider = await PretendProvider.Start();
+        using var client = new Xtream.XtreamClient();
+        using var line = new Line();
+        using var live = new ChannelStream(
+            client, provider.Login(), 11, line, new() { Id = "11" }, string.Empty, new ChannelMemory(), NullLogger.Instance, TimeSpan.FromSeconds(1));
+        await live.Open(default);
+        var viewer = live.GetStream();
+
+        // Somebody who paused still watches.
+        await Task.Delay(1500);
+        Assert.True(live.EnableStreamSharing);
+        Assert.Equal(1, provider.Watching);
+
+        await viewer.DisposeAsync();
+        Assert.True(await Until(() => provider.Watching == 0 && line.IsFree));
+        Assert.False(live.EnableStreamSharing);
+        await live.Close();
+    }
+
+    private sealed class Line : IDisposable
+    {
+        public bool IsFree { get; private set; }
+
+        public void Dispose() => IsFree = true;
+    }
+
+    [Fact]
+    public async Task SomebodyNewGetsTheLastSecondsAtOnce()
+    {
+        var buffer = new LiveBuffer { HeadStart = TimeSpan.FromSeconds(1) };
+        Write(buffer, 0, 50);
+        Assert.Equal(0, (await Numbers(buffer.NewReader(), 1))[0]);
+
+        await Task.Delay(1200);
+        Write(buffer, 50, 50);
+
+        Assert.Equal(50, (await Numbers(buffer.NewReader(), 1))[0]);
+    }
+
+    /// <summary>Jellyfin waits for three seconds and starts a program, unless it is told what is in a channel.</summary>
+    [Fact]
+    public async Task SaysWhatIsInAChannelSoThatItStartsAtOnce()
+    {
+        await using var provider = await PretendProvider.Start();
+        provider.Video = await File.ReadAllBytesAsync("channels/aac.ts");
+        using var house = new House("Mia");
+        var login = await house.Keeper.Save(provider.Login(), default);
+
+        using var live = await house.Tuner.GetChannelStream(ProviderTuner.IdOf(login.Id, 11), string.Empty, [], default);
+
+        Assert.False(live.MediaSource.SupportsProbing);
+        Assert.Equal(["h264", "aac"], live.MediaSource.MediaStreams.Select(stream => stream.Codec));
+        await live.Close();
+    }
+
+    [Fact]
+    public async Task RemembersWhatJellyfinHadToFindOut()
+    {
+        await using var provider = await PretendProvider.Start();
+        provider.Video = await File.ReadAllBytesAsync("channels/hevc.ts");
+        using var house = new House("Mia");
+        var login = await house.Keeper.Save(provider.Login(), default);
+        var channel = ProviderTuner.IdOf(login.Id, 11);
+
+        using var first = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
+        Assert.True(first.MediaSource.SupportsProbing);
+        first.MediaSource.MediaStreams = [new MediaStream { Type = MediaStreamType.Video, Codec = "hevc", Index = -1 }];
+        await first.Close();
+        using var second = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
+        await second.Close();
+        // It shows something else now, so what was known about it is of no use.
+        provider.Video = await File.ReadAllBytesAsync("channels/mpeg2.ts");
+        using var third = await house.Tuner.GetChannelStream(channel, string.Empty, [], default);
+        await third.Close();
+
+        Assert.False(second.MediaSource.SupportsProbing);
+        Assert.Equal("hevc", second.MediaSource.MediaStreams[0].Codec);
+        Assert.True(third.MediaSource.SupportsProbing);
     }
 
     private static void Write(LiveBuffer buffer, int first, int count)
